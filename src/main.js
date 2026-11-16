@@ -7,7 +7,6 @@ const PORT = Number(process.env.PORT ?? 25599)
 const HOST = process.env.HOST ?? '127.0.0.1'
 const LOCAL = HOST === '127.0.0.1'
 const IP_CHECK = 10 * 60000
-const SERVERS = process.env.ALLOWED_SERVERS ?? 'cobblestone.gg,*.cobblestone.gg,minehut.gg,*.minehut.gg'
 const allowedHosts = process.env.PUBLIC_HOSTS?.split(',').map(host => host.trim().toLowerCase()).filter(Boolean) ??
   (LOCAL ? [`127.0.0.1:${PORT}`, `localhost:${PORT}`] : null)
 
@@ -26,7 +25,6 @@ try {
     tokenKey: process.env.TOKEN_KEY,
     adminName: process.env.ADMIN_USER,
     adminPassword: process.env.ADMIN_PASSWORD,
-    allowedServers: SERVERS.split(',').map(server => server.trim().toLowerCase()).filter(Boolean),
     // Env, not code: the repo is public and a webhook URL lets anyone post to the channel.
     managerOptions: { defaultOfflineWebhook: WEBHOOK.test(process.env.OFFLINE_WEBHOOK?.trim() ?? '') ? process.env.OFFLINE_WEBHOOK.trim() : undefined }
   })

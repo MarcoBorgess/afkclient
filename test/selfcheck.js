@@ -9,7 +9,7 @@ const path = require('path')
 const mc = require('minecraft-protocol')
 const nbt = require('prismarine-nbt')
 const { computeChatChecksum } = require('minecraft-protocol/src/datatypes/checksums')
-const { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, serverName, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress } = require('../src/bots')
+const { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, chatClicks, serverName, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress } = require('../src/bots')
 const { isAllowedRequest, startServer, questsRefusal } = require('../src/server')
 const { createTokenStore } = require('../src/tokenCache')
 const { Users } = require('../src/users')
@@ -55,6 +55,16 @@ function signedCommandChecksum () {
 }
 
 function rules () {
+  const ChatMessage = require('prismarine-chat')(VERSION)
+  const clicky = ChatMessage.fromNotch(JSON.stringify({ text: 'Duel from Bob ', extra: [
+    { text: '[ACCEPT]', click_event: { action: 'run_command', command: '/duel accept Bob' } }, // 1.21.5+ shape
+    { text: ' or ' },
+    { text: '[SITE]', clickEvent: { action: 'open_url', value: 'https://example.com' } }, // older shape
+    { text: '[X]', click_event: { action: 'change_page', page: 2 } }] })) // not something chat can do
+  assert.deepEqual(chatClicks(clicky), [
+    { label: '[ACCEPT]', action: 'run_command', value: '/duel accept Bob' },
+    { label: '[SITE]', action: 'open_url', value: 'https://example.com' }])
+  assert.deepEqual(chatClicks(ChatMessage.fromNotch('"plain"')), [])
   const says = (text, unsigned) => ({ toString: () => text, unsigned: unsigned && { toString: () => unsigned } })
   assert.equal(chatLine(says('hi', '[VIP] Bob » hi'), 'Bob'), '[VIP] Bob » hi', 'full line wins')
   assert.equal(chatLine(says('hi'), 'Bob'), 'Bob: hi', 'name added when missing')
@@ -179,7 +189,7 @@ async function tokens (dir) {
 }
 
 async function multiUser (dataDir) {
-  const options = { dataDir, tokenKey: TOKEN_KEY, adminName: 'Boss', adminPassword: 'boss-password', allowedServers: ['*.example.com', 'exact.test'] }
+  const options = { dataDir, tokenKey: TOKEN_KEY, adminName: 'Boss', adminPassword: 'boss-password' }
   assert.throws(() => new Users({ dataDir, tokenKey: TOKEN_KEY }), /ADMIN_USER/, 'first start needs an admin')
   const uuids = ['uuid-1', 'uuid-2', 'uuid-3', 'uuid-1']
   class FakeFlow {
@@ -293,20 +303,10 @@ async function multiUser (dataDir) {
   assert.equal(({}).checkAddress, undefined, 'nothing added to every object')
   assert.equal((await summary(ann)).accounts[0].servers[0].lobbyCommand, '/join ann', 'own setting intact')
 
-  // Only listed servers: no internal addresses, no lookalikes.
-  for (const bad of ['127.0.0.1:80', '169.254.169.254:80', 'localhost:22', '10.0.0.1:6379', 'evil.com', 'example.com.evil.com', 'notexample.com', 'exact.test.evil.com']) {
-    assert.match((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: bad })).data.error, /allowed server list/, bad)
-  }
   assert.equal((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: 'exact.test' })).status, 200)
   for (let i = 0; i < 8; i++) assert.equal((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: `s${i}.example.com` })).status, 200)
   assert.match((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: 'one-more.example.com' })).data.error, /10 servers/)
-  const outsideId = users.overview().find(u => u.name === 'bob').id
-  const bobServers = users.manager(outsideId).config.accounts[0].servers
-  bobServers[0].host = 'old.not-listed.net' // saved before the list existed
-  assert.equal((await call('POST', '/api/action/connect', bob, { id: bobServers[0].id })).status, 200)
-  assert.equal(users.manager(outsideId).conns.get(bobServers[0].id).status, 'offline')
-  assert.match(users.manager(outsideId).conns.get(bobServers[0].id).message, /allowed server list/)
-  bobServers[0].host = 'shared.example.com'
+  users.manager(users.overview().find(u => u.name === 'bob').id).config.accounts[0].servers[0].host = 'shared.example.com'
 
   const annManager = users.manager(users.overview().find(u => u.name === 'ann').id)
   const bobManager = users.manager(users.overview().find(u => u.name === 'bob').id)
@@ -604,6 +604,10 @@ async function endToEnd (dataDir) {
   await assert.rejects(manager.click(id, 4, 'middle'), /Invalid click/)
   manager.click(id, 4, 'left').catch(() => {}) // the fake server doesn't confirm clicks
   await until('click reaches the server', () => clicks.some(c => c.slot === 4))
+  assert.equal(manager.detail(id).inventory.length, 27, 'inventory comes from the open menu')
+  const ownSlot = menu.size + 27 // first hotbar slot, inside the menu's numbering
+  manager.click(id, ownSlot, 'shift').catch(() => {})
+  await until('inventory click reaches the server', () => clicks.some(c => c.slot === ownSlot && c.mode === 1))
   manager.closeMenu(id)
   assert.equal(manager.detail(id).menu, null)
 
@@ -697,6 +701,16 @@ async function endToEnd (dataDir) {
   clearTimeout(conn.timer)
   manager.open(conn)
   await until('back online', () => conn.status === 'online')
+
+  // Connected but the server only answers keep-alives (limbo, dead backend): not online.
+  server.lastClient.write('keep_alive', { keepAliveId: 1n })
+  manager.quietLimit = 300
+  await until('quiet reconnect', () => /nothing but keep-alives/.test(conn.message))
+  assert.equal(conn.wanted, true, 'it keeps trying')
+  manager.quietLimit = 60000
+  clearTimeout(conn.timer)
+  manager.open(conn)
+  await until('back online after quiet', () => conn.status === 'online')
 
   // A manual disconnect stays disconnected.
   manager.connect(id)

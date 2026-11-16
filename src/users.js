@@ -53,17 +53,11 @@ async function passwordMatches (password, { salt, hash, cost = OLD_COST }) {
   return timingSafeEqual(await hashWith(String(password), salt, KEY_LENGTH, { N: cost, maxmem: MAX_MEMORY }), Buffer.from(hash, 'hex'))
 }
 
-// Servers can be listed exactly or as *.example.com. Anything else, internal addresses included, is refused.
-function serverMatches (patterns, host) {
-  return patterns.some(pattern => pattern.startsWith('*.') ? host.endsWith(pattern.slice(1)) : host === pattern)
-}
-
 class Users extends EventEmitter {
-  constructor ({ dataDir, tokenKey, adminName, adminPassword, allowedServers = ['*'], managerOptions = {} }) {
+  constructor ({ dataDir, tokenKey, adminName, adminPassword, managerOptions = {} }) {
     super()
     this.dataDir = dataDir
     this.tokenKey = tokenKey
-    this.allowedServers = allowedServers
     this.managerOptions = managerOptions
     this.hashing = 0
     this.file = path.join(dataDir, 'users.json')
@@ -108,7 +102,6 @@ class Users extends EventEmitter {
       tokens: createTokenStore(path.join(dir, 'tokens'), this.tokenKey),
       maxAccounts: () => this.user(user.id).maxAccounts,
       isTaken: uuid => [...this.managers.values()].some(m => m.config.accounts.some(a => a.uuid === uuid)),
-      isAllowedServer: host => this.allowedServers.includes('*') || serverMatches(this.allowedServers, host),
       ...this.managerOptions
     })
     manager.on('changed', id => this.emit('changed', user.id, id))

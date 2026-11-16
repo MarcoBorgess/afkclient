@@ -82,6 +82,8 @@
   .score-number { color: var(--bad); flex: none; }
   #chat { height: 220px; overflow-y: auto; background: #14161a; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font: 13px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 6px; }
   .speaker { color: #6cb6ff; }
+  .chat-click { all: unset; color: #7ee787; text-decoration: underline; cursor: pointer; }
+  .chat-click:focus-visible { outline: 2px solid currentColor; }
   .nick { color: #ff5555; font-weight: 700; -webkit-text-stroke: .5px currentColor; } /* the stroke: bold alone barely shows in this font at 13px */
   .grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 3px; }
   .slot { height: 40px; padding: 2px; font-size: 10px; line-height: 1.15; overflow: hidden; background: #2a2d35; border: 1px solid var(--line); border-radius: 3px; color: var(--text); position: relative; text-align: center; word-break: break-word; }
@@ -525,10 +527,34 @@ function slotNode (item, options = {}) {
   return node
 }
 
+// What clicking a chat part does in Minecraft. Only http(s) links open: the server picks the url.
+function chatClick ({ action, value }) {
+  if (action === 'run_command') return sendText(value.startsWith('/') ? value : '/' + value)
+  if (action === 'suggest_command') { $('chat-text').value = value; return $('chat-text').focus() }
+  if (action === 'open_url' && /^https?:\/\//i.test(value)) return window.open(value, '_blank', 'noopener')
+  if (action === 'copy_to_clipboard') navigator.clipboard?.writeText(value).catch(() => {})
+}
+
+// The line with its clickable parts turned into buttons, matched in order; a part not found in the text goes at the end.
+function clickNodes (line) {
+  const nodes = []
+  const missing = []
+  let rest = line.text
+  for (const click of line.clicks) {
+    const button = el('button', { type: 'button', className: 'chat-click', textContent: click.label || `[${click.action}]`, title: `${click.action}: ${click.value}`, onclick: () => chatClick(click) })
+    const at = click.label ? rest.indexOf(click.label) : -1
+    if (at < 0) { missing.push(' ', button); continue }
+    nodes.push(rest.slice(0, at), button)
+    rest = rest.slice(at + click.label.length)
+  }
+  return [...nodes, rest, ...missing]
+}
+
 function chatNodes (lines, name) {
   const nick = new RegExp(`(${name.replace(/\W/g, '')})`, 'gi') // the capture keeps matches in split(), at odd positions
   const marked = text => text.split(nick).map((part, j) => j % 2 ? el('strong', { className: 'nick', textContent: part }) : part)
   return lines.flatMap((line, i) => {
+    if (line.clicks) return [...(i ? ['\n'] : []), ...clickNodes(line)]
     // shortcut: guesses the speaker from the line's shape, so "TIP: hello" is colored too; servers format chat freely.
     const speaker = /^(<[^>]+>|.{1,48}?(?= » |: ))/.exec(line.text)?.[0]
     return [
@@ -621,12 +647,17 @@ function renderDetail (d, scrollChat) {
   $('position').textContent = d.position
     ? `Position ${d.position.join(', ')} · Health ${Math.round(d.health)} · Food ${d.food} · Facing ${compass(d.yaw)}`
     : ''
-  if (changed('items', [d.id, d.hotbar, d.selected, d.inventory])) {
-    $('hotbar').replaceChildren(...Array.from({ length: 9 }, (_, i) => slotNode(d.hotbar[i], {
+  if (changed('items', [d.id, d.hotbar, d.selected, d.inventory, d.menu?.size])) {
+    // With a menu open these click into it, so items can go to and from the container.
+    const menuClick = slot => d.menu && {
+      click: e => run('click', { id: currentId, slot, button: e.shiftKey ? 'shift' : 'left' }),
+      rightClick: () => run('click', { id: currentId, slot, button: 'right' })
+    }
+    $('hotbar').replaceChildren(...Array.from({ length: 9 }, (_, i) => slotNode(d.hotbar[i], menuClick(d.menu?.size + 27 + i) || {
       selected: i === d.selected,
       click: () => run('selectHotbar', { id: currentId, slot: i })
     })))
-    $('inventory').replaceChildren(...d.inventory.map(item => slotNode(item)))
+    $('inventory').replaceChildren(...d.inventory.map((item, i) => slotNode(item, menuClick(d.menu?.size + i) || {})))
   }
 }
 
@@ -878,6 +909,10 @@ events.onmessage = e => {
   refreshGroups()
   if (currentId && (ids.includes(currentId) || ids.includes(''))) refreshDetail()
 }
+// Proxies can drop the event stream without an error, which froze the page on "online" for hours.
+const refreshAll = () => { refresh().catch(() => {}); refreshGroups(); if (currentId) refreshDetail() }
+setInterval(refreshAll, 30000)
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll() })
 setInterval(() => {
   for (const node of document.querySelectorAll('.retry')) {
     node.textContent = `in ${Math.max(0, Math.ceil((node.dataset_retry - Date.now()) / 1000))}s`

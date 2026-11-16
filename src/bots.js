@@ -32,6 +32,10 @@ const NETWORK_ERRORS = ['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'EC
   'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']
 const SMALL_CAPS = 'ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ'
 const ADDRESS_GRACE = 60000 // a slow join or a blinking scoreboard must not count as the lobby
+// A real server sends the time every second. Only keep-alives for this long means a limbo or a dead backend
+// holding the socket open: the bot showed online for 4 hours that way.
+const QUIET_LIMIT = 60000
+const ALIVE_ONLY = ['keep_alive', 'ping']
 const LOBBY_RETRY = 15000
 const STEP_GAP = 1000
 const STEP_TIMEOUT = 10000
@@ -66,6 +70,17 @@ const nextDelay = delay => Math.min(delay * 2, MAX_DELAY)
 function chatLine (message, sender) {
   const text = (message.unsigned ?? message).toString()
   return sender && !text.includes(sender) ? `${sender}: ${text}` : text
+}
+
+const CLICKS = ['run_command', 'suggest_command', 'open_url', 'copy_to_clipboard']
+
+// The clickable parts of a chat line. prismarine-chat only reads the old clickEvent; 1.21.5+ sends click_event
+// with command/url in place of value, so the raw json is read here.
+function chatClicks (message) {
+  const click = message.json?.click_event ?? message.json?.clickEvent
+  const value = click && (click.command ?? click.url ?? click.value)
+  if (CLICKS.includes(click?.action) && typeof value === 'string') return [{ label: message.toString(), action: click.action, value }]
+  return [...(message.with ?? []), ...(message.extra ?? [])].flatMap(part => part instanceof Object ? chatClicks(part) : [])
 }
 
 function plainCaps (text) {
@@ -363,7 +378,7 @@ function traceConnection (bot) {
 }
 
 class Manager extends EventEmitter {
-  constructor ({ dataDir, tokens, botOptions = {}, flow = Authflow, addressGrace = ADDRESS_GRACE, maxAccounts = () => Infinity, isTaken = () => false, isAllowedServer = () => true, guildTiming, postWebhook, defaultOfflineWebhook }) {
+  constructor ({ dataDir, tokens, botOptions = {}, flow = Authflow, addressGrace = ADDRESS_GRACE, maxAccounts = () => Infinity, isTaken = () => false, guildTiming, postWebhook, defaultOfflineWebhook }) {
     super()
     this.defaultOfflineWebhook = defaultOfflineWebhook
     this.guildTiming = guildTiming
@@ -372,10 +387,10 @@ class Manager extends EventEmitter {
     this.tokens = tokens
     this.maxAccounts = maxAccounts
     this.isTaken = isTaken
-    this.isAllowedServer = isAllowedServer
     this.botOptions = botOptions
     this.flow = flow
     this.addressGrace = addressGrace
+    this.quietLimit = QUIET_LIMIT
     this.conns = new Map()
     this.signIn = null
     fs.mkdirSync(dataDir, { recursive: true })
@@ -460,7 +475,6 @@ class Manager extends EventEmitter {
   addServer (accountId, address, autoConnect) {
     const account = this.account(accountId)
     const { host, port } = parseAddress(address)
-    if (!this.isAllowedServer(host)) throw new Error(`${host} is not on the allowed server list`)
     if (account.servers.length >= MAX_SERVERS) throw new Error(`An account can have ${MAX_SERVERS} servers`)
     if (account.servers.some(s => s.host === host && s.port === port)) throw new Error('This server is already on the account')
     const server = { id: randomUUID(), host, port, autoConnect: !!autoConnect }
@@ -559,8 +573,6 @@ class Manager extends EventEmitter {
 
   connect (id) {
     const conn = this.conn(id)
-    // Added before the list existed, or the list changed since.
-    if (!this.isAllowedServer(conn.server.host)) return this.setStatus(conn, 'offline', 'This server is not on the allowed server list')
     conn.wanted = true
     conn.delay = FIRST_DELAY
     if (!conn.bot) this.open(conn)
@@ -605,8 +617,8 @@ class Manager extends EventEmitter {
     this.emit('changed', conn.server.id)
   }
 
-  addChat (conn, text) {
-    conn.chat.push({ at: Date.now(), text: String(text).slice(0, MAX_CHAT_LINE) })
+  addChat (conn, text, clicks = []) {
+    conn.chat.push({ at: Date.now(), text: String(text).slice(0, MAX_CHAT_LINE), ...(clicks.length && { clicks: clicks.slice(0, 20) }) })
     if (conn.chat.length > CHAT_LINES) conn.chat.shift()
     this.emit('changed', conn.server.id)
   }
@@ -683,10 +695,13 @@ class Manager extends EventEmitter {
     let watchdog = null
     let addressSeen = 0
     let lobbySent = 0
+    let heardAt = Date.now()
+    bot._client.on('packet', (data, { name }) => { if (!ALIVE_ONLY.includes(name)) heardAt = Date.now() })
 
     // A network can drop you in its lobby without disconnecting you; only the scoreboard tells.
     const addressCheck = setInterval(() => {
       if (conn.status !== 'online') return
+      if (Date.now() - heardAt > this.quietLimit) return finish(`The server sent nothing but keep-alives for ${Math.round(this.quietLimit / 1000)}s`)
       const { lobbyCommand } = this.settings(this.addressOf(conn))
       if (lobbyCommand && !conn.captcha && inMinehutLobby(conn.readSidebar()) && Date.now() - lobbySent > LOBBY_RETRY) {
         lobbySent = Date.now()
@@ -771,7 +786,7 @@ class Manager extends EventEmitter {
       sender = data.senderName ? toText(data.senderName) : null
     })
     bot.on('message', (message, position) => {
-      if (position !== 'game_info') this.addChat(conn, chatLine(message, position === 'chat' ? sender : null))
+      if (position !== 'game_info') this.addChat(conn, chatLine(message, position === 'chat' ? sender : null), chatClicks(message.unsigned ?? message))
     })
     const stopGuild = attachGuild(this, conn, bot, {
       ready: () => conn.status === 'online' && !conn.captcha && !!conn.readSidebar() && !inMinehutLobby(conn.readSidebar()),
@@ -920,7 +935,7 @@ class Manager extends EventEmitter {
     const bot = this.liveBot(id)
     const window = bot.currentWindow
     if (!window) throw new Error('No menu is open')
-    if (!Number.isInteger(slot) || slot < 0 || slot >= window.inventoryStart) throw new Error('Invalid slot')
+    if (!Number.isInteger(slot) || slot < 0 || slot >= window.inventoryEnd) throw new Error('Invalid slot') // the player's own slots follow the menu's
     const [mouse, mode] = { left: [0, 0], right: [1, 0], shift: [0, 1] }[button] ?? []
     if (mouse === undefined) throw new Error('Invalid click')
     await bot.clickWindow(slot, mouse, mode)
@@ -1029,8 +1044,9 @@ class Manager extends EventEmitter {
             slots: window.slots.slice(0, window.inventoryStart).map(serializeItem)
           }
         : null,
-      inventory: bot ? bot.inventory.slots.slice(9, 36).map(serializeItem) : [],
-      hotbar: bot ? bot.inventory.slots.slice(36, 45).map(serializeItem) : [],
+      // With a menu open its own copy of the inventory is the live one, and its slot numbers are what clicks use.
+      inventory: bot ? (window ? window.slots.slice(window.inventoryStart, window.inventoryStart + 27) : bot.inventory.slots.slice(9, 36)).map(serializeItem) : [],
+      hotbar: bot ? (window ? window.slots.slice(window.inventoryStart + 27, window.inventoryEnd) : bot.inventory.slots.slice(36, 45)).map(serializeItem) : [],
       selected: bot?.quickBarSlot ?? 0,
       health: bot?.health ?? null,
       food: bot?.food ?? null,
@@ -1041,4 +1057,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, serverName, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText }
+module.exports = { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, chatClicks, serverName, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText }
