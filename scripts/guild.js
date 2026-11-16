@@ -1,21 +1,20 @@
-// Guild tracking for Cobblestone, per connection: a post when a member completes a guild
-// quest, and the guild ranking (/stats of every member) every 3 hours. Both read /guild.
+// Guild tracking for Cobblestone: reads /guild and /guild quests, posts each hour's quests to Discord (edited as
+// they are done, with who did them), a quest ranking, and the guild ranking (/stats of every member).
+// The ranking every 3 hours is a job: Jobs > "Guild ranking" daily at 00:00, 03:00 ... 21:00.
+// The quests are published as "quests" (GET /api/quests), for the CobbleUtils mod's quest box.
+// On another server: change the menu texts below (readMembers, readQuests, the chat lines in onJoin).
 const path = require('path')
-const { setTimeout: wait } = require('timers/promises')
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas')
 
 // The host has no fonts installed, so text would come out blank without these.
-GlobalFonts.registerFromPath(path.join(__dirname, '..', 'fonts', 'inter-400.ttf'), 'Inter')
-GlobalFonts.registerFromPath(path.join(__dirname, '..', 'fonts', 'inter-700.ttf'), 'Inter')
+GlobalFonts.registerFromPath(path.join(APP_DIR, 'fonts', 'inter-400.ttf'), 'Inter')
+GlobalFonts.registerFromPath(path.join(APP_DIR, 'fonts', 'inter-700.ttf'), 'Inter')
 
-const WEBHOOK = /^https:\/\/(?:discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+$/
 const ROLE_ID = /^\d{5,25}$/
-const AFTER_RESET = 15000 // the new quests need a moment to show up
 const SAME_HOUR = 120000 // the countdown is read at slightly different moments
 const SKIN_HOST = /^https?:\/\/textures\.minecraft\.net\//
-const SETTLE = 400 // a menu's slots arrive a moment after it opens
-const MENU_TIMEOUT = 10000
-const DEFAULT_TIMING = {
+// Changed by the self-check to run in seconds.
+const timing = {
   ready: 10000, // in the game this long before the first /guild
   snapshot: 30 * 60000,
   questDelay: 3000,
@@ -24,12 +23,13 @@ const DEFAULT_TIMING = {
   cooldownStep: 2000,
   cooldownMax: 10000,
   maxCooldowns: 8,
-  afterReset: AFTER_RESET,
-  menuTimeout: MENU_TIMEOUT,
+  afterReset: 15000, // the new quests need a moment to show up
+  menuTimeout: 10000,
   menuTries: [0, 2000, 5000] // /guild quests right after /guild sometimes never opens (p4rme, 2026-11-03)
 }
 const NUMBER = /(\d[\d,]*(?:\.\d+)?)\s*([kmbt%])?(?![a-z])/i
 const between = ([min, max]) => min + Math.random() * (max - min)
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 // ----- reading menus -----
 
@@ -118,12 +118,6 @@ function numberValue (shown) {
   return Number(match[1].replace(/,/g, '')) * ({ k: 1e3, m: 1e6, b: 1e9, t: 1e12 }[match[2]?.toLowerCase()] ?? 1)
 }
 
-// Brazil has had no daylight saving since 2019, so Brasília is always UTC-3.
-function rankingSlot (now = Date.now()) {
-  const brasilia = new Date(now - 3 * 3600000)
-  return `${brasilia.toISOString().slice(0, 10)}/${Math.floor(brasilia.getUTCHours() / 3)}`
-}
-
 // ----- pictures -----
 
 const BG = '#2b2d31'
@@ -154,13 +148,6 @@ async function drawHead (ctx, member, x, y, size) {
     ctx.fillStyle = '#4e5058'
     ctx.fillRect(x, y, size, size)
   }
-}
-
-function centered (ctx, text, x, y, font, color) {
-  ctx.font = font
-  ctx.fillStyle = color
-  ctx.textAlign = 'center'
-  ctx.fillText(text, x, y)
 }
 
 const GREEN = '#57f287'
@@ -299,354 +286,285 @@ function questsMessage ({ quests, endsAt }, previous, points, roleId, doers = {}
   }
 }
 
-// No png: a plain message. With messageId the webhook edits that message instead (one deleted on Discord is
-// posted again). Returns the message id, so the caller can keep editing the same message.
-async function postWebhook (url, png, filename, payload = {}, messageId = null) {
-  const target = new URL(messageId ? `${url}/messages/${messageId}` : url)
-  if (!messageId) target.searchParams.set('wait', 'true') // Discord answers with the message, id included
-  const json = png && messageId ? { ...payload, attachments: [{ id: 0, filename }] } : payload // the new picture replaces the old
-  let body = JSON.stringify(json)
-  if (png) {
-    body = new FormData()
-    body.append('payload_json', JSON.stringify(json))
-    body.append('files[0]', new Blob([png], { type: 'image/png' }), filename)
-  }
-  const res = await fetch(target, { method: messageId ? 'PATCH' : 'POST', body, headers: png ? {} : { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(30000) })
-  if (messageId && res.status === 404) return postWebhook(url, png, filename, payload)
-  if (!res.ok) throw new Error(`Discord refused it: HTTP ${res.status}`)
-  return (await res.json().catch(() => ({}))).id ?? null
+const hourFooter = (hour, points) => {
+  const counted = hour.quests.filter(q => !/play/i.test(q.name))
+  return `Quests da hora: ${counted.filter(q => q.done).length}/${counted.length} · Guild Points ${points}`
 }
 
 // ----- running on a connection -----
 
-// Started when the bot connects. Returns a function that stops it.
-// manager: send, closeMenu, liveBot, addChat, save; ready(): in the game, not in a lobby or captcha.
-function attachGuild (manager, conn, bot, { ready, plain, lines, toText }) {
-  const timing = { ...DEFAULT_TIMING, ...manager.guildTiming }
-  const post = manager.postWebhook ?? postWebhook
-  const id = conn.server.id
-  const settings = () => conn.server.guild ?? {}
-  const log = text => manager.addChat(conn, `[guild] ${text}`)
-  let readySince = 0
-  let lastSnapshot = 0
-  let checkPending = false
-  let cooldownAt = 0
-  let refusedAt = 0
-  let stopped = false
-  let resetTimer = null
-  let resetPending = false
-  const completedTasks = [] // "Farm 3,000 Melon" from the chat, waiting for /guild to say who did it
-  let waveShown = '' // what the hour's message shows now: an edit only when it changes
-  conn.guildMembers ??= new Map()
+// What one account knows between joins: the members and quests last read. Lost on a restart, like before.
+const memory = new Map()
 
-  bot.on('message', message => {
-    const text = plain(message.toString())
-    if (text.includes('wait a moment before using /stats')) cooldownAt = Date.now()
-    if (text.includes('view that player') && text.includes('stats')) refusedAt = Date.now()
-    const completed = /guild quest complete:\s*(.+?)\s*$/i.exec(message.toString())
-    if (completed && settings().track) completedTasks.push(completed[1])
-    if (text.includes('guild quest complete') && settings().track && !checkPending) {
-      checkPending = true
-      setTimeout(() => checkQuests().catch(err => log(`Quest check failed: ${err.message}`)), timing.questDelay)
-    }
-    // "GUILDS • New guild quests have become available!" The countdown timer stays as the fallback.
-    if (text.includes('new guild quests have become available') && settings().track && !resetPending) {
-      resetPending = true
-      setTimeout(() => {
-        resetPending = false
-        readAgain().catch(err => log(`Reading /guild quests failed: ${err.message}`))
-      }, timing.questDelay)
-    }
-  })
-
-  // One menu at a time per account, shared with the group buttons.
-  async function exclusive (task) {
-    while (conn.running) await wait(500)
-    if (stopped) throw new Error('Disconnected')
-    conn.running = true
-    try {
-      return await task()
-    } finally {
-      conn.running = false
-    }
-  }
-
-  // gaveUp: an answer in chat that means no menu is coming.
-  async function settledWindow (wanted, gaveUp = () => null) {
-    const end = Date.now() + timing.menuTimeout
-    let last = null
-    let since = 0
-    while (Date.now() < end) {
-      const answer = gaveUp()
-      if (answer) return answer
-      const window = manager.liveBot(id).currentWindow
-      const slots = window ? window.slots.slice(0, window.inventoryStart).map(item => item && { id: item.name, lines: lines(item), profile: item.componentMap?.get('profile')?.data }) : null
-      const signature = JSON.stringify(slots?.map(slot => slot && slot.lines))
-      if (signature !== last) {
-        last = signature
-        since = Date.now()
-      } else if (slots && Date.now() - since >= SETTLE) {
-        const found = wanted(window, slots)
-        if (found) return found
-      }
-      await wait(100)
-    }
-    return null
-  }
+// Everything below works through ctx; onJoin and the actions each pass their own.
+function guildOf (ctx) {
+  const known = memory.get(ctx.id) ?? memory.set(ctx.id, { members: new Map(), quests: null, cooldownAt: 0, refusedAt: 0, waveShown: '' }).get(ctx.id)
+  const state = ctx.store // saved: announced, wave, rankedAt, rankingMessage, questRankingMessage, allDoneAt
+  const settings = ctx.settings
+  const roleId = ROLE_ID.test(settings.roleId.trim()) ? settings.roleId.trim() : ''
+  const waitMenu = (wanted, gaveUp) => ctx.waitForMenu(menu => wanted(menu), { timeout: timing.menuTimeout, gaveUp })
 
   async function readGuild () {
-    manager.closeMenu(id)
-    manager.send(id, '/guild')
+    ctx.closeMenu()
+    ctx.say('/guild')
     // The heads arrive row by row: wait for as many as "GUILD INFO (10/10)" says, or the ranking had only the first 5.
     let partial = null
     let expected = null
-    const members = await settledWindow((window, slots) => {
+    const members = await waitMenu(({ slots }) => {
       const found = readMembers(slots)
       expected = memberCount(slots)
       if (found.length) partial = found
       return found.length && (!expected || found.length >= expected) ? found : null
     })
-    manager.closeMenu(id)
-    if (!members && partial) log(`/guild showed ${partial.length} of ${expected ?? '?'} members, using those`)
+    ctx.closeMenu()
+    if (!members && partial) ctx.log(`/guild showed ${partial.length} of ${expected ?? '?'} members, using those`)
     if (!(members ?? partial)) throw new Error('/guild showed no member heads')
     return members ?? partial
   }
 
-  function remember (members) {
-    conn.guildMembers = new Map(members.map(m => [m.name, m]))
-  }
+  const remember = members => { known.members = new Map(members.map(m => [m.name, m])) }
 
   // Asked again when it does not open: each try first closes whatever is open, so a menu that came late is not left up.
   async function readQuestMenu () {
     for (const delay of timing.menuTries) {
-      await wait(delay)
-      manager.closeMenu(id)
-      manager.send(id, '/guild quests')
-      const found = await settledWindow((window, slots) => readQuests(slots))
-      manager.closeMenu(id)
+      await sleep(delay)
+      ctx.closeMenu()
+      ctx.say('/guild quests')
+      const found = await waitMenu(({ slots }) => readQuests(slots))
+      ctx.closeMenu()
       if (found?.quests.length) return found
-      log('/guild quests showed no quests, trying again')
+      ctx.log('/guild quests showed no quests, trying again')
     }
     throw new Error('/guild quests showed no quests')
+  }
+
+  // One message, edited every time (a new webhook or a deleted message starts a new one), in the ranking
+  // channel with the 3-hour ranking; the quests channel only while no ranking webhook is set.
+  async function postQuestRanking (members, baseline, footer) {
+    const players = members.map(m => ({ ...m, delta: m.quests - (baseline.get(m.name) ?? m.quests) }))
+      .sort((a, b) => b.quests - a.quests || b.delta - a.delta)
+    state.questRankingMessage = await ctx.webhook(settings.rankingWebhook || settings.questsWebhook, {
+      embeds: [{ title: 'Quest Ranking', color: 0xe6b422, timestamp: new Date().toISOString(), image: { url: 'attachment://quests.png' } }]
+    }, { png: await podiumImage(players, questLayout(players, footer)), filename: 'quests.png', messageId: state.questRankingMessage }) ?? state.questRankingMessage
+    ctx.save()
+    ctx.log('Quest ranking updated')
   }
 
   // After every /guild quests read: the reset message once per hour, the quest ranking whenever
   // someone did a quest since the last one and the hour is over or all its quests are done.
   async function questsRead (found, members) {
-    const previous = conn.guildQuests
-    found.readAt = Date.now() // GET /api/quests hands out the freshest read
-    conn.guildQuests = found
-    const announced = settings().announced ?? 0
-    const newHour = found.endsAt && Math.abs(found.endsAt - announced) > SAME_HOUR
+    const previous = known.quests
+    found.readAt = Date.now()
+    known.quests = found
+    ctx.publish('quests', { endsAt: found.endsAt, readAt: found.readAt, quests: found.quests.map(({ name, task, done }) => ({ name, task, done })) })
+    const newHour = found.endsAt && Math.abs(found.endsAt - (state.announced ?? 0)) > SAME_HOUR
     const counted = quests => quests.filter(q => !/play/i.test(q.name)) // playtime never holds the quest ranking back
     const allDone = counted(found.quests).every(q => q.done)
-    const guild = conn.server.guild
     if (newHour) {
-      guild.announced = found.endsAt
-      guild.wave = null // the old hour's message is never edited with the new quests, even if this post fails
-      manager.save()
+      state.announced = found.endsAt
+      state.wave = null // the old hour's message is never edited with the new quests, even if this post fails
+      ctx.save()
       // previous is only the last hour when it was read before this hour began
       const last = previous?.endsAt && Math.abs(previous.endsAt - found.endsAt) > SAME_HOUR ? { quests: previous.quests.map(q => ({ name: q.name, done: q.done })) } : null
-      const message = questsMessage(found, last, found.points, guild.roleId)
-      guild.wave = { endsAt: found.endsAt, last, doers: {}, ...rerollState(found.quests), messageId: await post(guild.trackWebhook, null, null, message) }
-      waveShown = JSON.stringify(message)
-      manager.save()
-      log(`New quests posted: ${found.quests.map(q => q.task).join(', ')}`)
-    } else if (guild.wave?.messageId) { // the wave is always the announced hour's: set together above
-      const rerolls = trackRerolls(guild.wave, found.quests)
+      const message = questsMessage(found, last, found.points, roleId)
+      state.wave = { endsAt: found.endsAt, last, doers: {}, ...rerollState(found.quests), messageId: await ctx.webhook(settings.questsWebhook, message) }
+      known.waveShown = JSON.stringify(message)
+      ctx.save()
+      ctx.log(`New quests posted: ${found.quests.map(q => q.task).join(', ')}`)
+    } else if (state.wave?.messageId) { // the wave is always the announced hour's: set together above
+      const rerolls = trackRerolls(state.wave, found.quests)
       if (rerolls.length) {
-        manager.save()
-        log(`Rerolled: ${rerolls.join(', ')}`)
+        ctx.save()
+        ctx.log(`Rerolled: ${rerolls.join(', ')}`)
       }
-      const message = questsMessage(found, guild.wave.last, found.points, guild.roleId, guild.wave.doers, guild.wave.rerolled)
-      const shown = JSON.stringify(message)
-      if (shown !== waveShown) {
-        const messageId = await post(guild.trackWebhook, null, null, message, guild.wave.messageId)
-        waveShown = shown
-        if (messageId && messageId !== guild.wave.messageId) {
-          guild.wave.messageId = messageId
-          manager.save()
+      const message = questsMessage(found, state.wave.last, found.points, roleId, state.wave.doers, state.wave.rerolled)
+      const shownNow = JSON.stringify(message)
+      if (shownNow !== known.waveShown) {
+        const messageId = await ctx.webhook(settings.questsWebhook, message, { messageId: state.wave.messageId })
+        known.waveShown = shownNow
+        if (messageId && messageId !== state.wave.messageId) {
+          state.wave.messageId = messageId
+          ctx.save()
         }
       }
     }
-    if (found.endsAt) {
-      clearTimeout(resetTimer)
-      resetTimer = setTimeout(() => readAgain().catch(err => log(`Reading /guild quests failed: ${err.message}`)), Math.max(0, found.endsAt - Date.now()) + timing.afterReset)
-    }
+    if (found.endsAt) known.onEndsAt?.(found.endsAt)
     // Saved, not in memory: a restart no longer forgets the quests done since the last ranking.
     const counts = () => Object.fromEntries(members.map(m => [m.name, m.quests]))
-    if (!guild.rankedAt) {
-      guild.rankedAt = counts()
-      manager.save()
+    if (!state.rankedAt) {
+      state.rankedAt = counts()
+      ctx.save()
       return
     }
-    const baseline = new Map(Object.entries(guild.rankedAt))
-    if ((newHour || (allDone && guild.allDoneAt !== found.endsAt)) && members.some(m => m.quests > (baseline.get(m.name) ?? m.quests))) {
-      if (allDone) guild.allDoneAt = found.endsAt
+    const baseline = new Map(Object.entries(state.rankedAt))
+    if ((newHour || (allDone && state.allDoneAt !== found.endsAt)) && members.some(m => m.quests > (baseline.get(m.name) ?? m.quests))) {
+      if (allDone) state.allDoneAt = found.endsAt
       const shownHour = allDone && !newHour ? found : previous ?? found
       await postQuestRanking(members, baseline, hourFooter(shownHour, found.points))
-      guild.rankedAt = counts()
-      manager.save()
+      state.rankedAt = counts()
+      ctx.save()
     }
   }
-
-  const hourFooter = (hour, points) => {
-    const counted = hour.quests.filter(q => !/play/i.test(q.name))
-    return `Quests da hora: ${counted.filter(q => q.done).length}/${counted.length} · Guild Points ${points}`
-  }
-
-  // One message, edited every time (a new webhook or a deleted message starts a new one), in the ranking
-  // channel with the 3-hour ranking; the quests channel only while no ranking webhook is set.
-  // Same look as the 3-hour "Guild Ranking": an embed with the picture in it.
-  async function postQuestRanking (members, baseline, footer) {
-    const guild = conn.server.guild
-    const players = members.map(m => ({ ...m, delta: m.quests - (baseline.get(m.name) ?? m.quests) }))
-      .sort((a, b) => b.quests - a.quests || b.delta - a.delta)
-    guild.questRankingMessage = await post(guild.rankingWebhook || guild.trackWebhook, await podiumImage(players, questLayout(players, footer)), 'quests.png', {
-      embeds: [{ title: 'Quest Ranking', color: 0xe6b422, timestamp: new Date().toISOString(), image: { url: 'attachment://quests.png' } }]
-    }, guild.questRankingMessage) ?? guild.questRankingMessage
-    manager.save()
-    log('Quest ranking updated')
-  }
-
-  // The page's button: the quest ranking now, from a fresh /guild. The "+N" baseline is left alone,
-  // so the hour's own ranking still shows everything done since the last one.
-  conn.runQuestRanking = () => (async () => {
-    const members = await exclusive(readGuild)
-    remember(members)
-    const baseline = new Map(Object.entries(conn.server.guild.rankedAt ?? {}))
-    await postQuestRanking(members, baseline, conn.guildQuests ? hourFooter(conn.guildQuests, conn.guildQuests.points) : '')
-  })().catch(err => log(`Quest ranking failed: ${err.message}`))
 
   // The members are kept even when the quests menu fails.
   async function readAgain () {
-    const found = await exclusive(async () => {
+    const found = await ctx.exclusive(async () => {
       remember(await readGuild())
       return readQuestMenu()
     })
-    await questsRead(found, [...conn.guildMembers.values()])
+    await questsRead(found, [...known.members.values()])
   }
 
-  async function snapshot () {
-    await readAgain()
-  }
-
-  async function checkQuests () {
+  // completedTasks: "Farm 3,000 Melon" from the chat, waiting for /guild to say who did it
+  async function checkQuests (completedTasks, onFirst) {
     for (const delay of [0, ...timing.questRetries]) {
-      await wait(delay)
-      if (delay === 0) checkPending = false // later completions get a check of their own
-      const before = conn.guildMembers
-      const members = await exclusive(readGuild)
+      await sleep(delay)
+      if (delay === 0) onFirst() // later completions get a check of their own
+      const before = known.members
+      const members = await ctx.exclusive(readGuild)
       remember(members)
-      if (!before.size) return log('Quest completed, but there was nothing to compare with yet')
+      if (!before.size) return ctx.log('Quest completed, but there was nothing to compare with yet')
       const rises = questRises(before, members)
       if (!rises.length) continue
       // One rise per task: in order. Otherwise every task gets every name, the counts cannot tell them apart.
       const tasks = completedTasks.splice(0)
       const names = rises.map(m => m.name)
-      const wave = conn.server.guild.wave
-      if (wave) tasks.forEach((task, i) => { wave.doers[task] = tasks.length === names.length ? names[i] : names.join(', ') })
-      manager.save()
-      log(`${names.join(', ')} completed ${tasks.join(', ') || 'a quest'}`)
+      if (state.wave) tasks.forEach((task, i) => { state.wave.doers[task] = tasks.length === names.length ? names[i] : names.join(', ') })
+      ctx.save()
+      ctx.log(`${names.join(', ')} completed ${tasks.join(', ') || 'a quest'}`)
       // Edits the hour's message, and was it the hour's last quest?
-      await questsRead(await exclusive(readQuestMenu), members)
+      await questsRead(await ctx.exclusive(readQuestMenu), members)
       return
     }
     completedTasks.length = 0
-    log('Quest completed, but nobody went up')
+    ctx.log('Quest completed, but nobody went up')
   }
 
   async function statsOf (name) {
     for (let cooldowns = 0, cooldown = 0; ; cooldowns++) {
       const sentAt = Date.now()
-      manager.send(id, `/stats ${name}`)
-      const result = await settledWindow(
-        (window, slots) => plain(toText(window.title)).trim() === `${name.toLowerCase()}'s stats` && slots,
-        () => cooldownAt >= sentAt ? 'cooldown' : refusedAt >= sentAt ? 'refused' : null)
-      manager.closeMenu(id)
+      ctx.say(`/stats ${name}`)
+      const result = await waitMenu(
+        menu => ctx.plain(menu.title).trim() === `${name.toLowerCase()}'s stats` && menu.slots,
+        () => known.cooldownAt >= sentAt ? 'cooldown' : known.refusedAt >= sentAt ? 'refused' : null)
+      ctx.closeMenu()
       if (result !== 'cooldown') return Array.isArray(result) ? result : null
       if (cooldowns >= timing.maxCooldowns) return null
       cooldown = Math.min(cooldown + timing.cooldownStep, timing.cooldownMax)
-      await wait(cooldown + Math.random() * 700)
+      await sleep(cooldown + Math.random() * 700)
     }
   }
 
   async function ranking () {
-    if (conn.guildRanking) throw new Error('A ranking is already running')
-    conn.guildRanking = true
-    try {
-      const players = await exclusive(async () => {
-        const members = await readGuild()
-        remember(members)
-        const players = []
-        for (const member of members) {
-          await wait(between(timing.statsGap))
-          log(`Ranking: /stats ${member.name} (${players.length + 1}/${members.length})`)
-          const slots = await statsOf(member.name) ?? []
-          const of = item => slots.filter(slot => slot?.id === item).flatMap(slot => slot.lines)
-          const completion = findValue(of('beacon'), 'completion')
-          players.push({ ...member, completion, crops: findValue(of('wheat'), 'total') })
-        }
-        return players
-      })
-      players.sort((a, b) => numberValue(b.completion) - numberValue(a.completion))
-      const guild = conn.server.guild // one message, edited every 3 hours
-      guild.rankingMessage = await post(settings().rankingWebhook, await podiumImage(players), 'ranking.png', {
-        embeds: [{ title: 'Guild Ranking', color: 0xe6b422, timestamp: new Date().toISOString(), image: { url: 'attachment://ranking.png' } }]
-      }, guild.rankingMessage) ?? guild.rankingMessage
-      manager.save()
-      const missing = players.filter(p => p.completion === null).length
-      log(`Ranking sent: ${players.length} players${missing ? `, ${missing} without Completion` : ''}`)
-    } finally {
-      conn.guildRanking = false
-    }
+    if (!settings.rankingWebhook) throw new Error('Set the ranking webhook first')
+    const players = await ctx.exclusive(async () => {
+      const members = await readGuild()
+      remember(members)
+      const players = []
+      for (const member of members) {
+        await sleep(between(timing.statsGap))
+        ctx.log(`Ranking: /stats ${member.name} (${players.length + 1}/${members.length})`)
+        const slots = await statsOf(member.name) ?? []
+        const of = item => slots.filter(slot => slot?.id === item).flatMap(slot => slot.lines)
+        players.push({ ...member, completion: findValue(of('beacon'), 'completion'), crops: findValue(of('wheat'), 'total') })
+      }
+      return players
+    })
+    players.sort((a, b) => numberValue(b.completion) - numberValue(a.completion))
+    state.rankingMessage = await ctx.webhook(settings.rankingWebhook, { // one message, edited every time
+      embeds: [{ title: 'Guild Ranking', color: 0xe6b422, timestamp: new Date().toISOString(), image: { url: 'attachment://ranking.png' } }]
+    }, { png: await podiumImage(players), filename: 'ranking.png', messageId: state.rankingMessage }) ?? state.rankingMessage
+    ctx.save()
+    const missing = players.filter(p => p.completion === null).length
+    return `Ranking sent: ${players.length} players${missing ? `, ${missing} without Completion` : ''}`
   }
-  conn.runRanking = () => ranking().catch(err => log(`Ranking failed: ${err.message}`))
 
-  const timer = setInterval(() => {
-    const { track, ranking: scheduled } = settings()
-    if (!(track || scheduled) || conn.bot !== bot || !ready()) {
-      readySince = 0
-      return
+  // The quest ranking now, from a fresh /guild. The "+N" baseline is left alone, so the hour's own
+  // ranking still shows everything done since the last one.
+  async function questRankingNow () {
+    if (!settings.rankingWebhook && !settings.questsWebhook) throw new Error('Set the ranking webhook first')
+    const members = await ctx.exclusive(readGuild)
+    remember(members)
+    await postQuestRanking(members, new Map(Object.entries(state.rankedAt ?? {})), known.quests ? hourFooter(known.quests, known.quests.points) : '')
+    return 'Quest ranking updated'
+  }
+
+  return { known, readAgain, checkQuests, ranking, questRankingNow }
+}
+
+module.exports = {
+  description: 'Cobblestone guild: the hour\'s quests and who did them on Discord, quest and guild rankings, quests for CobbleUtils',
+  settings: {
+    track: { label: 'Rastrear Guilda', type: 'checkbox', help: 'Reads /guild when the account gets in the game and every 30 minutes' },
+    questsWebhook: { label: 'Webhook das quests', help: 'One message per hour, edited as quests are done' },
+    roleId: { label: 'ID do cargo para pingar', help: 'Pinged with each hour\'s new quests. Discord: Developer Mode on, right-click the role, Copy Role ID' },
+    rankingWebhook: { label: 'Webhook do ranking', help: 'Both rankings, each one message edited in place' }
+  },
+  timing,
+  readMembers,
+  memberCount,
+  readQuests,
+  questRank,
+  questRises,
+  findValue,
+  numberValue,
+  podiumImage,
+  questLayout,
+  questsMessage,
+  trackRerolls,
+  skinUrl,
+  onJoin (ctx) {
+    const { track, questsWebhook } = ctx.settings
+    if (!track) return
+    if (!questsWebhook) return ctx.log('Rastrear Guilda needs the quests webhook')
+    const guild = guildOf(ctx)
+    const fail = what => err => ctx.log(`${what} failed: ${err.message}`)
+    let checkPending = false
+    let resetPending = false
+    let cancelReset = () => {}
+    const completedTasks = []
+    guild.known.onEndsAt = endsAt => {
+      cancelReset()
+      cancelReset = ctx.after(Math.max(0, endsAt - Date.now()) + timing.afterReset, () => guild.readAgain().catch(fail('Reading /guild quests')))
     }
-    readySince ||= Date.now()
-    if (Date.now() - readySince < timing.ready) return
-    if (track && Date.now() - lastSnapshot > timing.snapshot) {
+
+    ctx.on('message', message => {
+      const raw = message.toString()
+      const text = ctx.plain(raw)
+      if (text.includes('wait a moment before using /stats')) guild.known.cooldownAt = Date.now()
+      if (text.includes('view that player') && text.includes('stats')) guild.known.refusedAt = Date.now()
+      const completed = /guild quest complete:\s*(.+?)\s*$/i.exec(raw)
+      if (completed) completedTasks.push(completed[1])
+      if (text.includes('guild quest complete') && !checkPending) {
+        checkPending = true
+        ctx.after(timing.questDelay, () => guild.checkQuests(completedTasks, () => { checkPending = false }).catch(fail('Quest check')))
+      }
+      // "GUILDS • New guild quests have become available!" The countdown timer stays as the fallback.
+      if (text.includes('new guild quests have become available') && !resetPending) {
+        resetPending = true
+        ctx.after(timing.questDelay, () => {
+          resetPending = false
+          return guild.readAgain().catch(fail('Reading /guild quests'))
+        })
+      }
+    })
+
+    // In the game (not in a lobby or captcha, scoreboard shown) for a moment, then every 30 minutes.
+    let readySince = 0
+    let lastSnapshot = 0
+    ctx.every(1000, () => {
+      if (!ctx.ready || !ctx.sidebar()) {
+        readySince = 0
+        return
+      }
+      readySince ||= Date.now()
+      if (Date.now() - readySince < timing.ready || Date.now() - lastSnapshot < timing.snapshot) return
       lastSnapshot = Date.now()
-      snapshot().catch(err => log(`Reading /guild failed: ${err.message}`))
-    }
-    // Missed while offline or in a lobby: runs on arrival, as long as it is still the same 3-hour slot.
-    if (scheduled && settings().lastSlot !== rankingSlot() && !conn.guildRanking) {
-      conn.server.guild.lastSlot = rankingSlot()
-      manager.save()
-      conn.runRanking()
-    }
-  }, 1000)
-
-  return () => {
-    stopped = true
-    clearInterval(timer)
-    clearTimeout(resetTimer)
-    conn.runRanking = null
-    conn.runQuestRanking = null
+      guild.readAgain().catch(fail('Reading /guild'))
+    })
+  },
+  actions: {
+    'Guild ranking': ctx => guildOf(ctx).ranking(),
+    'Quest ranking': ctx => guildOf(ctx).questRankingNow()
   }
 }
-
-// From the page. A webhook is needed before its feature can be switched on.
-function guildSettings (current = {}, { track, trackWebhook, roleId, ranking, rankingWebhook, offlineWebhook }) {
-  const hook = (value, label) => {
-    const url = String(value ?? '').trim()
-    if (url && !WEBHOOK.test(url)) throw new Error(`${label}: paste a Discord webhook URL (https://discord.com/api/webhooks/...)`)
-    return url
-  }
-  const role = String(roleId ?? '').trim()
-  if (role && !ROLE_ID.test(role)) throw new Error('Role ID: only the digits from Copy Role ID')
-  const next = { ...current, track: !!track, trackWebhook: hook(trackWebhook, 'Rastrear Guilda'), roleId: role, ranking: !!ranking, rankingWebhook: hook(rankingWebhook, 'Ranking'), offlineWebhook: hook(offlineWebhook, 'Aviso de queda') }
-  if (next.track && !next.trackWebhook) throw new Error('Rastrear Guilda needs a webhook')
-  if (next.ranking && !next.rankingWebhook) throw new Error('Ranking needs a webhook')
-  // Switching it on is not a reason to post right away: the next 3-hour slot is the first, or Run now.
-  next.lastSlot = next.ranking && !current.ranking ? rankingSlot() : current.lastSlot
-  return next
-}
-
-module.exports = { WEBHOOK, postWebhook, trackRerolls, attachGuild, guildSettings, readMembers, memberCount, readQuests, questRank, questRises, findValue, numberValue, rankingSlot, podiumImage, questLayout, questsMessage, skinUrl }
