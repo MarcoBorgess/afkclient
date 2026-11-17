@@ -179,7 +179,7 @@ async function tokens (dir) {
 }
 
 async function multiUser (dataDir) {
-  const options = { dataDir, tokenKey: TOKEN_KEY, adminName: 'Boss', adminPassword: 'boss-password', allowedServers: ['*.example.com', 'exact.test'] }
+  const options = { dataDir, tokenKey: TOKEN_KEY, adminName: 'Boss', adminPassword: 'boss-password' }
   assert.throws(() => new Users({ dataDir, tokenKey: TOKEN_KEY }), /ADMIN_USER/, 'first start needs an admin')
   const uuids = ['uuid-1', 'uuid-2', 'uuid-3', 'uuid-1']
   class FakeFlow {
@@ -293,20 +293,10 @@ async function multiUser (dataDir) {
   assert.equal(({}).checkAddress, undefined, 'nothing added to every object')
   assert.equal((await summary(ann)).accounts[0].servers[0].lobbyCommand, '/join ann', 'own setting intact')
 
-  // Only listed servers: no internal addresses, no lookalikes.
-  for (const bad of ['127.0.0.1:80', '169.254.169.254:80', 'localhost:22', '10.0.0.1:6379', 'evil.com', 'example.com.evil.com', 'notexample.com', 'exact.test.evil.com']) {
-    assert.match((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: bad })).data.error, /allowed server list/, bad)
-  }
   assert.equal((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: 'exact.test' })).status, 200)
   for (let i = 0; i < 8; i++) assert.equal((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: `s${i}.example.com` })).status, 200)
   assert.match((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: 'one-more.example.com' })).data.error, /10 servers/)
-  const outsideId = users.overview().find(u => u.name === 'bob').id
-  const bobServers = users.manager(outsideId).config.accounts[0].servers
-  bobServers[0].host = 'old.not-listed.net' // saved before the list existed
-  assert.equal((await call('POST', '/api/action/connect', bob, { id: bobServers[0].id })).status, 200)
-  assert.equal(users.manager(outsideId).conns.get(bobServers[0].id).status, 'offline')
-  assert.match(users.manager(outsideId).conns.get(bobServers[0].id).message, /allowed server list/)
-  bobServers[0].host = 'shared.example.com'
+  users.manager(users.overview().find(u => u.name === 'bob').id).config.accounts[0].servers[0].host = 'shared.example.com'
 
   const annManager = users.manager(users.overview().find(u => u.name === 'ann').id)
   const bobManager = users.manager(users.overview().find(u => u.name === 'bob').id)

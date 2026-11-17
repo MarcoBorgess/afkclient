@@ -363,7 +363,7 @@ function traceConnection (bot) {
 }
 
 class Manager extends EventEmitter {
-  constructor ({ dataDir, tokens, botOptions = {}, flow = Authflow, addressGrace = ADDRESS_GRACE, maxAccounts = () => Infinity, isTaken = () => false, isAllowedServer = () => true, guildTiming, postWebhook, defaultOfflineWebhook }) {
+  constructor ({ dataDir, tokens, botOptions = {}, flow = Authflow, addressGrace = ADDRESS_GRACE, maxAccounts = () => Infinity, isTaken = () => false, guildTiming, postWebhook, defaultOfflineWebhook }) {
     super()
     this.defaultOfflineWebhook = defaultOfflineWebhook
     this.guildTiming = guildTiming
@@ -372,7 +372,6 @@ class Manager extends EventEmitter {
     this.tokens = tokens
     this.maxAccounts = maxAccounts
     this.isTaken = isTaken
-    this.isAllowedServer = isAllowedServer
     this.botOptions = botOptions
     this.flow = flow
     this.addressGrace = addressGrace
@@ -460,7 +459,6 @@ class Manager extends EventEmitter {
   addServer (accountId, address, autoConnect) {
     const account = this.account(accountId)
     const { host, port } = parseAddress(address)
-    if (!this.isAllowedServer(host)) throw new Error(`${host} is not on the allowed server list`)
     if (account.servers.length >= MAX_SERVERS) throw new Error(`An account can have ${MAX_SERVERS} servers`)
     if (account.servers.some(s => s.host === host && s.port === port)) throw new Error('This server is already on the account')
     const server = { id: randomUUID(), host, port, autoConnect: !!autoConnect }
@@ -552,8 +550,6 @@ class Manager extends EventEmitter {
 
   connect (id) {
     const conn = this.conn(id)
-    // Added before the list existed, or the list changed since.
-    if (!this.isAllowedServer(conn.server.host)) return this.setStatus(conn, 'offline', 'This server is not on the allowed server list')
     conn.wanted = true
     conn.delay = FIRST_DELAY
     if (!conn.bot) this.open(conn)
