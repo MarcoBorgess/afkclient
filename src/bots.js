@@ -65,6 +65,8 @@ function toText (component) {
 
 const isNetworkError = err => NETWORK_ERRORS.includes(err?.code ?? err?.cause?.code)
 const nextDelay = (delay, { multiplier, maxDelay } = RECONNECT) => Math.min(delay * multiplier, maxDelay)
+// Mojang's join check says "Status code: 429"; prismarine-auth's Microsoft sign-in starts with "429 ".
+const isRateLimited = message => /Status code: 429|^429 /.test(message)
 
 // Only known keys, each a number in its range or, for stopWords, a list. null or '' drops a key (back to the default).
 function cleanReconnect (values) {
@@ -718,12 +720,12 @@ class Manager extends EventEmitter {
     bot.on('error', err => {
       const message = err?.message || String(err)
       if (isNetworkError(err)) return finish(message)
-      if (/Status code: 429/.test(message)) {
+      if (isRateLimited(message)) {
         conn.delay = Math.max(conn.delay, this.timing(conn).rateLimitDelay)
-        return finish('Mojang refused the login: too many logins from this IP (429)')
+        return finish('Login refused: too many logins from this IP (429)')
       }
       if (!signedIn && this.botOptions.auth !== 'offline') {
-        authFailed = true
+        authFailed = !/^5\d\d /.test(message) // a Microsoft outage passes, a bad login doesn't
         return finish(`Sign-in failed: ${message}`)
       }
       this.addChat(conn, `[client error] ${message}`) // parse errors don't end the connection
@@ -1007,4 +1009,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, VERSION, RECONNECT, belowShown, blocksReconnect, cleanReconnect, fillAmounts, parseSteps, chatClicks, chatLine, menuSnapshot, plainCaps, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText }
+module.exports = { Manager, VERSION, RECONNECT, belowShown, blocksReconnect, cleanReconnect, isRateLimited, fillAmounts, parseSteps, chatClicks, chatLine, menuSnapshot, plainCaps, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText }
