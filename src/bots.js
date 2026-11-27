@@ -41,6 +41,8 @@ function toText (component) {
 
 const isNetworkError = err => NETWORK_ERRORS.includes(err?.code ?? err?.cause?.code)
 const nextDelay = delay => Math.min(delay * 2, MAX_DELAY)
+// prismarine-auth errors start with the HTTP status; rate limits and outages pass, bad logins don't.
+const isTemporarySignInError = message => /^(429|5\d\d) /.test(message)
 
 // Servers put the full line (rank, nick, message) in the unsigned part, which toString() ignores.
 function chatLine (message, sender) {
@@ -529,7 +531,7 @@ class Manager extends EventEmitter {
       const message = err?.message || String(err)
       if (isNetworkError(err)) return finish(message)
       if (!signedIn && this.botOptions.auth !== 'offline') {
-        authFailed = true
+        authFailed = !isTemporarySignInError(message)
         return finish(`Sign-in failed: ${message}`)
       }
       this.addChat(conn, `[client error] ${message}`) // parse errors don't end the connection
@@ -796,4 +798,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText }
+module.exports = { Manager, VERSION, belowShown, blocksReconnect, isTemporarySignInError, fillAmounts, parseSteps, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText }
