@@ -286,7 +286,7 @@ async function postWebhook (url, png, filename, payload = {}, messageId = null) 
 
 // Started when the bot connects. Returns a function that stops it.
 // manager: send, closeMenu, liveBot, addChat, save; ready(): in the game, not in a lobby or captcha.
-function attachGuild (manager, conn, bot, { ready, plain, lines, toText }) {
+function attachGuild (manager, conn, bot, { ready, plain, flat, lines, toText }) {
   const timing = { ...DEFAULT_TIMING, ...manager.guildTiming }
   const post = manager.postWebhook ?? postWebhook
   const id = conn.server.id
@@ -305,10 +305,10 @@ function attachGuild (manager, conn, bot, { ready, plain, lines, toText }) {
   conn.guildMembers ??= new Map()
 
   bot.on('message', message => {
-    const text = plain(message.toString())
+    const text = plain(flat(message))
     if (text.includes('wait a moment before using /stats')) cooldownAt = Date.now()
     if (text.includes('view that player') && text.includes('stats')) refusedAt = Date.now()
-    const completed = /guild quest complete:\s*(.+?)\s*$/i.exec(message.toString())
+    const completed = /guild quest complete:\s*(.+?)\s*$/i.exec(flat(message))
     if (completed && settings().track) completedTasks.push(completed[1])
     if (text.includes('guild quest complete') && settings().track && !checkPending) {
       checkPending = true

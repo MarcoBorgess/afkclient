@@ -9,7 +9,7 @@ const path = require('path')
 const mc = require('minecraft-protocol')
 const nbt = require('prismarine-nbt')
 const { computeChatChecksum } = require('minecraft-protocol/src/datatypes/checksums')
-const { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, serverName, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress } = require('../src/bots')
+const { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, serverName, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText } = require('../src/bots')
 const { isAllowedRequest, startServer, questsRefusal } = require('../src/server')
 const { createTokenStore } = require('../src/tokenCache')
 const { Users } = require('../src/users')
@@ -987,9 +987,17 @@ async function webhookEdits () {
   }
 }
 
+function deepChat () {
+  const line = 'GUILD • ᴄᴇʟᴇꜱᴛɪᴀʟ+ parmegio » cb'
+  const nested = [...line].reduceRight((inner, text) => inner ? { text, extra: [inner] } : { text }, null)
+  assert.equal(toText(JSON.stringify(nested)), line)
+}
+
 async function main () {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'afkclient-'))
   try {
+    deepChat(); console.log('ok  deeply nested chat read whole')
+
     rules(); console.log('ok  reconnect rules and address parsing')
     checksumOrder(); console.log('ok  chat checksum order')
     signedCommandChecksum(); console.log('ok  signed command checksum')

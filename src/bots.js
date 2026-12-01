@@ -51,9 +51,14 @@ const WALL_AXES = { 2: ['x', -1, 'z'], 3: ['x', 1, 'z'], 4: ['z', 1, 'x'], 5: ['
 const PLACEHOLDER = /\{([a-z0-9_]+)(?:\.(\d+))?\}/gi
 const AMOUNT = /(?<![\d.,])(\d[\d,]*(?:\.\d+)?)([a-z]{0,2})(?![a-z0-9])/g
 
+// prismarine-chat stops reading 8 levels deep, and some servers nest each gradient letter inside the one before
+// ("GUILD • ᴄᴇʟᴇꜱᴛɪᴀʟ+ parmegio » cb" came out as "GUILD • ᴄᴇʟᴇꜱᴛɪ+ parmegi").
+// shortcut: a negative start depth lifts its cap to 500 levels; drop once prismarine-chat raises MAX_CHAT_DEPTH.
+const flat = message => message.toString(undefined, -500)
+
 function toText (component) {
   try {
-    return ChatMessage.fromNotch(component).toString()
+    return flat(ChatMessage.fromNotch(component))
   } catch {
     return String(component)
   }
@@ -64,7 +69,7 @@ const nextDelay = delay => Math.min(delay * 2, MAX_DELAY)
 
 // Servers put the full line (rank, nick, message) in the unsigned part, which toString() ignores.
 function chatLine (message, sender) {
-  const text = (message.unsigned ?? message).toString()
+  const text = flat(message.unsigned ?? message)
   return sender && !text.includes(sender) ? `${sender}: ${text}` : text
 }
 
@@ -217,7 +222,7 @@ function trackSidebar (bot, onChange) {
     const objective = objectives.get(sidebar)
     if (!objective) return null
     const lines = [...objective.scores].map(([item, score]) => {
-      const text = score.label ? toText(score.label) : (bot.teamMap[item]?.displayName(item).toString() ?? item)
+      const text = score.label ? toText(score.label) : (bot.teamMap[item] ? flat(bot.teamMap[item].displayName(item)) : item)
       const number = score.format === undefined
         ? scoreNumber(score.value, objective.format, objective.styling)
         : scoreNumber(score.value, score.format, score.styling)
@@ -766,6 +771,7 @@ class Manager extends EventEmitter {
     const stopGuild = attachGuild(this, conn, bot, {
       ready: () => conn.status === 'online' && !conn.captcha && !!conn.readSidebar() && !inMinehutLobby(conn.readSidebar()),
       plain: plainCaps,
+      flat,
       lines: item => {
         const { name, lore } = serializeItem(item)
         return [name, ...lore].map(line => line.trim()).filter(Boolean)
@@ -1031,4 +1037,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, serverName, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText }
+module.exports = { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, serverName, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText, flat }
