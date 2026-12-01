@@ -9,7 +9,7 @@ const path = require('path')
 const mc = require('minecraft-protocol')
 const nbt = require('prismarine-nbt')
 const { computeChatChecksum } = require('minecraft-protocol/src/datatypes/checksums')
-const { Manager, VERSION, RECONNECT, belowShown, blocksReconnect, cleanReconnect, isRateLimited, fillAmounts, parseSteps, chatClicks, chatLine, plainCaps, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress } = require('../src/bots')
+const { Manager, VERSION, RECONNECT, belowShown, blocksReconnect, cleanReconnect, isRateLimited, fillAmounts, parseSteps, chatClicks, chatLine, plainCaps, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText } = require('../src/bots')
 const { isAllowedRequest, startServer, dataRefusal } = require('../src/server')
 const { createTokenStore } = require('../src/tokenCache')
 const { Scripts, compile } = require('../src/scripts')
@@ -1179,9 +1179,16 @@ async function guildFlow (dataDir) {
   server.close()
 }
 
+function deepChat () {
+  const line = 'GUILD • ᴄᴇʟᴇꜱᴛɪᴀʟ+ parmegio » cb'
+  const nested = [...line].reduceRight((inner, text) => inner ? { text, extra: [inner] } : { text }, null)
+  assert.equal(toText(JSON.stringify(nested)), line)
+}
+
 async function main () {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'afkclient-'))
   try {
+    deepChat(); console.log('ok  deeply nested chat read whole')
     rules(); console.log('ok  reconnect rules and address parsing')
     checksumOrder(); console.log('ok  chat checksum order')
     signedCommandChecksum(); console.log('ok  signed command checksum')

@@ -55,9 +55,14 @@ const PLACEHOLDER = /\{([a-z0-9_]+)(?:\.(\d+))?\}/gi
 const AMOUNT = /(?<![\d.,])(\d[\d,]*(?:\.\d+)?)([a-z]{0,2})(?![a-z0-9])/g
 const CLICKS = ['run_command', 'suggest_command', 'open_url', 'copy_to_clipboard']
 
+// prismarine-chat stops reading 8 levels deep, and some servers nest each gradient letter inside the one before
+// ("GUILD • ᴄᴇʟᴇꜱᴛɪᴀʟ+ parmegio » cb" came out as "GUILD • ᴄᴇʟᴇꜱᴛɪ+ parmegi").
+// shortcut: a negative start depth lifts its cap to 500 levels; drop once prismarine-chat raises MAX_CHAT_DEPTH.
+const flat = message => message.toString(undefined, -500)
+
 function toText (component) {
   try {
-    return ChatMessage.fromNotch(component).toString()
+    return flat(ChatMessage.fromNotch(component))
   } catch {
     return String(component)
   }
@@ -91,7 +96,7 @@ function cleanReconnect (values) {
 
 // Servers put the full line (rank, nick, message) in the unsigned part, which toString() ignores.
 function chatLine (message, sender) {
-  const text = (message.unsigned ?? message).toString()
+  const text = flat(message.unsigned ?? message)
   return sender && !text.includes(sender) ? `${sender}: ${text}` : text
 }
 
@@ -100,7 +105,7 @@ function chatLine (message, sender) {
 function chatClicks (message) {
   const click = message.json?.click_event ?? message.json?.clickEvent
   const value = click && (click.command ?? click.url ?? click.value)
-  if (CLICKS.includes(click?.action) && typeof value === 'string') return [{ label: message.toString(), action: click.action, value }]
+  if (CLICKS.includes(click?.action) && typeof value === 'string') return [{ label: flat(message), action: click.action, value }]
   return [...(message.with ?? []), ...(message.extra ?? [])].flatMap(part => part instanceof Object ? chatClicks(part) : [])
 }
 
@@ -264,7 +269,7 @@ function trackSidebar (bot, onChange) {
     const objective = objectives.get(sidebar)
     if (!objective) return null
     const lines = [...objective.scores].map(([item, score]) => {
-      const text = score.label ? toText(score.label) : (bot.teamMap[item]?.displayName(item).toString() ?? item)
+      const text = score.label ? toText(score.label) : (bot.teamMap[item] ? flat(bot.teamMap[item].displayName(item)) : item)
       const number = score.format === undefined
         ? scoreNumber(score.value, objective.format, objective.styling)
         : scoreNumber(score.value, score.format, score.styling)
@@ -1009,4 +1014,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, VERSION, RECONNECT, belowShown, blocksReconnect, cleanReconnect, isRateLimited, fillAmounts, parseSteps, chatClicks, chatLine, menuSnapshot, plainCaps, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText }
+module.exports = { Manager, VERSION, RECONNECT, belowShown, blocksReconnect, cleanReconnect, isRateLimited, fillAmounts, parseSteps, chatClicks, chatLine, menuSnapshot, plainCaps, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText, flat }

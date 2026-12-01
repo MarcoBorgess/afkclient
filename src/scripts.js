@@ -14,7 +14,7 @@ const path = require('path')
 const vm = require('vm')
 const { createRequire } = require('module')
 const { setTimeout: wait } = require('timers/promises')
-const { menuSnapshot, parseSteps, plainCaps, toText } = require('./bots')
+const { flat, menuSnapshot, parseSteps, plainCaps, toText } = require('./bots')
 
 const APP_DIR = path.join(__dirname, '..')
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/
@@ -405,7 +405,7 @@ class Scripts extends EventEmitter {
             current.removeListener('message', listen)
             resolve(value)
           }
-          const listen = message => { if (matches(message.toString())) done(message.toString()) }
+          const listen = message => { if (matches(flat(message))) done(flat(message)) }
           const timer = setTimeout(() => done(null), timeout)
           current.on('message', listen)
         })
