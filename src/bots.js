@@ -1,3 +1,5 @@
+// The generic Minecraft side: accounts, connections, reconnecting, chat, menus, maps and the
+// steps runner. Anything about one particular server lives in a script (src/scripts.js).
 const { EventEmitter } = require('events')
 const { randomUUID } = require('crypto')
 const fs = require('fs')
@@ -6,20 +8,30 @@ const { setTimeout: wait } = require('timers/promises')
 const mineflayer = require('mineflayer')
 const { Authflow, Titles } = require('prismarine-auth')
 const { computeChatChecksum } = require('minecraft-protocol/src/datatypes/checksums')
-const { attachGuild, guildSettings, postWebhook: sendWebhook } = require('./guild')
-const { watchOffline } = require('./offline')
+const { postWebhook } = require('./webhook')
 
 // Change this one value to move to a newer Minecraft once mineflayer supports it.
 const VERSION = '1.21.11'
 const registry = require('prismarine-registry')(VERSION)
 const ChatMessage = require('prismarine-chat')(registry)
 
-const FIRST_DELAY = 5000
-const MAX_DELAY = 300000
-const RATE_LIMIT_DELAY = 120000 // retrying sooner keeps Mojang's limit from ever clearing
-const RETRY_JITTER = 5000 // accounts dropped together must not all sign in together
-const STABLE_AFTER = 60000
-const SPAWN_TIMEOUT = 120000
+// Reconnect timing, in ms. Settings > Reconnect changes them for all, a connection can override any.
+const RECONNECT = {
+  firstDelay: 5000,
+  maxDelay: 300000,
+  multiplier: 2,
+  jitter: 5000, // accounts dropped together must not all sign in together
+  rateLimitDelay: 120000, // after Mojang's 429; retrying sooner keeps the limit from ever clearing
+  stableAfter: 60000, // in the game this long and the next drop starts again from firstDelay
+  spawnTimeout: 120000,
+  // A real server sends the time every second. Only keep-alives for this long means a limbo or a dead backend
+  // holding the socket open: the bot showed online for 4 hours that way.
+  quietLimit: 60000,
+  // Reconnecting after these would kick you off real Minecraft or keep knocking on a ban.
+  stopWords: ['duplicate_login', 'another location', 'already connected', 'already_connected', 'banned']
+}
+const RECONNECT_LIMITS = { firstDelay: [1000, 3600000], maxDelay: [1000, 86400000], multiplier: [1, 10], jitter: [0, 600000], rateLimitDelay: [0, 3600000], stableAfter: [0, 3600000], spawnTimeout: [10000, 3600000], quietLimit: [10000, 3600000] }
+const ALIVE_ONLY = ['keep_alive', 'ping']
 const CHAT_LINES = 500
 const MAX_CHAT_LINE = 2000 // servers choose the length, and 500 huge lines could take the whole app down
 const MAX_SERVERS = 10
@@ -31,25 +43,17 @@ const CONTROLS = ['forward', 'back', 'left', 'right', 'jump', 'sprint', 'sneak']
 const NETWORK_ERRORS = ['ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED',
   'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']
 const SMALL_CAPS = 'ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀꜱᴛᴜᴠᴡxʏᴢ'
-const ADDRESS_GRACE = 60000 // a slow join or a blinking scoreboard must not count as the lobby
-const LOBBY_RETRY = 15000
 const STEP_GAP = 1000
 const STEP_TIMEOUT = 10000
 const DRAIN_GAP = 6000 // servers like Cobblestone refuse a second payment within 5s
 const MAX_PAYMENTS = 5
 const STAGGER = 1000
-const SCOREBOARD_ADDRESS = /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b/
-const NOT_A_SERVER = ['discord', 'youtube', 'twitter', 'tiktok', 'instagram']
-const ADDRESS_PREFIXES = ['play', 'mc', 'hub', 'www', 'server', 'store', 'shop', 'lobby']
-const HOSTING_DOMAINS = ['minehut', 'aternos', 'minefort']
-const SERVER_NICKNAMES = { cobblestone: 'Cobble' }
 const MAP_SIZE = 128
 const MAX_MAPS = 16
 const FRAME_TYPES = [registry.entitiesByName.item_frame.id, registry.entitiesByName.glow_item_frame.id]
-// For each direction a frame can face: its axis along the wall, which way a viewer's right is, and the wall's depth axis.
-const WALL_AXES = { 2: ['x', -1, 'z'], 3: ['x', 1, 'z'], 4: ['z', 1, 'x'], 5: ['z', -1, 'x'] }
 const PLACEHOLDER = /\{([a-z0-9_]+)(?:\.(\d+))?\}/gi
 const AMOUNT = /(?<![\d.,])(\d[\d,]*(?:\.\d+)?)([a-z]{0,2})(?![a-z0-9])/g
+const CLICKS = ['run_command', 'suggest_command', 'open_url', 'copy_to_clipboard']
 
 // prismarine-chat stops reading 8 levels deep, and some servers nest each gradient letter inside the one before
 // ("GUILD • ᴄᴇʟᴇꜱᴛɪᴀʟ+ parmegio » cb" came out as "GUILD • ᴄᴇʟᴇꜱᴛɪ+ parmegi").
@@ -65,7 +69,30 @@ function toText (component) {
 }
 
 const isNetworkError = err => NETWORK_ERRORS.includes(err?.code ?? err?.cause?.code)
-const nextDelay = delay => Math.min(delay * 2, MAX_DELAY)
+const nextDelay = (delay, { multiplier, maxDelay } = RECONNECT) => Math.min(delay * multiplier, maxDelay)
+// Mojang's join check says "Status code: 429"; prismarine-auth's Microsoft sign-in starts with "429 ".
+const isRateLimited = message => /Status code: 429|^429 /.test(message)
+
+// Only known keys, each a number in its range or, for stopWords, a list. null or '' drops a key (back to the default).
+function cleanReconnect (values) {
+  if (!values || typeof values !== 'object') throw new Error('Invalid reconnect settings')
+  const clean = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (!Object.hasOwn(RECONNECT, key)) throw new Error(`Unknown reconnect setting ${key}`)
+    if (value === null || value === '') continue
+    if (key === 'stopWords') {
+      const words = (Array.isArray(value) ? value : String(value).split(/[,\n]/)).map(word => String(word).trim().toLowerCase()).filter(Boolean)
+      if (words.length > 50) throw new Error('At most 50 stop words')
+      clean.stopWords = words
+      continue
+    }
+    const [min, max] = RECONNECT_LIMITS[key]
+    const number = Number(value)
+    if (!Number.isFinite(number) || number < min || number > max) throw new Error(`${key} must be between ${min} and ${max}`)
+    clean[key] = number
+  }
+  return clean
+}
 
 // Servers put the full line (rank, nick, message) in the unsigned part, which toString() ignores.
 function chatLine (message, sender) {
@@ -73,18 +100,25 @@ function chatLine (message, sender) {
   return sender && !text.includes(sender) ? `${sender}: ${text}` : text
 }
 
+// The clickable parts of a chat line. prismarine-chat only reads the old clickEvent; 1.21.5+ sends click_event
+// with command/url in place of value, so the raw json is read here.
+function chatClicks (message) {
+  const click = message.json?.click_event ?? message.json?.clickEvent
+  const value = click && (click.command ?? click.url ?? click.value)
+  if (CLICKS.includes(click?.action) && typeof value === 'string') return [{ label: flat(message), action: click.action, value }]
+  return [...(message.with ?? []), ...(message.extra ?? [])].flatMap(part => part instanceof Object ? chatClicks(part) : [])
+}
+
 function plainCaps (text) {
-  return [...text.toLowerCase()].map(c => {
+  return [...String(text).toLowerCase()].map(c => {
     const i = SMALL_CAPS.indexOf(c)
     return i < 0 ? c : String.fromCharCode(97 + i)
   }).join('')
 }
 
-// Reconnecting after these would kick you off real Minecraft or keep knocking on a ban.
-function blocksReconnect (reason) {
+function blocksReconnect (reason, words = RECONNECT.stopWords) {
   const text = plainCaps(reason)
-  return ['duplicate_login', 'another location', 'already connected', 'already_connected', 'banned']
-    .some(words => text.includes(words))
+  return words.some(word => text.includes(word))
 }
 
 function parseAddress (address) {
@@ -102,6 +136,19 @@ function serializeItem (item) {
     name: item.customName ? toText(item.customName) : item.displayName,
     count: item.count,
     lore: [item.customLore ?? []].flat().map(toText)
+  }
+}
+
+// What scripts read of a menu: each item's text as lines, and a head's profile (its skin and name).
+function menuSnapshot (window) {
+  if (!window) return null
+  return {
+    title: toText(window.title),
+    size: window.inventoryStart,
+    slots: window.slots.slice(0, window.inventoryStart).map(item => {
+      const shown = serializeItem(item)
+      return shown && { ...shown, lines: [shown.name, ...shown.lore].map(line => line.trim()).filter(Boolean), profile: item.componentMap?.get('profile')?.data }
+    })
   }
 }
 
@@ -250,57 +297,7 @@ function updateMap (maps, { itemDamage: id, columns, rows, x, y, data }) {
   return true
 }
 
-// Servers build big pictures from a wall of framed maps, so the page needs them in place.
-// shortcut: ignores a frame's rotation, the captcha wall seen so far is upright.
-function mapWall (frames, maps) {
-  const walls = new Map()
-  for (const frame of frames.values()) {
-    const axes = WALL_AXES[frame.direction]
-    if (!axes || !maps.has(frame.mapId)) continue
-    const key = `${frame.direction} ${Math.floor(frame[axes[2]])}`
-    if (!walls.has(key)) walls.set(key, [])
-    walls.get(key).push(frame)
-  }
-  const wall = [...walls.values()].sort((a, b) => b.length - a.length)[0]
-  if (!wall) return null
-  const [axis, sign] = WALL_AXES[wall[0].direction]
-  const column = frame => sign * Math.floor(frame[axis])
-  const row = frame => -Math.floor(frame.y)
-  const left = Math.min(...wall.map(column))
-  const top = Math.min(...wall.map(row))
-  return {
-    columns: Math.max(...wall.map(column)) - left + 1,
-    rows: Math.max(...wall.map(row)) - top + 1,
-    tiles: wall.map(frame => ({ id: frame.mapId, column: column(frame) - left, row: row(frame) - top, pixels: maps.get(frame.mapId).toString('base64') }))
-  }
-}
-
-// Connected but held back: chat answers the captcha, so nothing else may be sent as if it were a command.
-const inCaptcha = conn => conn.status === 'online' && conn.captcha
-
 const sidebarText = line => plainCaps(`${line.text} ${line.number}`)
-
-const inMinehutLobby = sidebar => plainCaps(sidebar?.title ?? '').trim() === 'minehut'
-
-// Where the account really is, which can differ from the address it connected to.
-function serverName (sidebar) {
-  if (!sidebar) return ''
-  if (inMinehutLobby(sidebar)) return 'Minehut'
-  const found = [plainCaps(sidebar.title), ...sidebar.lines.map(sidebarText)].reverse().flatMap(text => SCOREBOARD_ADDRESS.exec(text)?.[0] ?? [])
-  for (const address of found) {
-    const parts = address.split('.').slice(0, -1) // without the .gg
-    const site = parts.at(-1)
-    if (NOT_A_SERVER.includes(site)) continue
-    // On a hosting domain the server is the part before it: cobble.minehut.gg is Cobble.
-    const name = HOSTING_DOMAINS.includes(site) ? parts.slice(0, -1).filter(part => !ADDRESS_PREFIXES.includes(part)).at(-1) ?? site : site
-    return SERVER_NICKNAMES[name] ?? name[0].toUpperCase() + name.slice(1)
-  }
-  return sidebar.title.trim()
-}
-
-function showsAddress (sidebar, host) {
-  return !!sidebar && [sidebar.title, ...sidebar.lines.map(sidebarText)].some(text => plainCaps(text).includes(host))
-}
 
 // nth number after the label on its line: "purse 50.00k · 637" gives 50.00k, then 637.
 function readAmount (sidebar, label, nth) {
@@ -367,20 +364,16 @@ function traceConnection (bot) {
   return () => trace.join(' ')
 }
 
+// Events for the script engine: 'added' and 'removed' (a connection), 'joined' (in the game), 'left', 'status'.
 class Manager extends EventEmitter {
-  constructor ({ dataDir, tokens, botOptions = {}, flow = Authflow, addressGrace = ADDRESS_GRACE, maxAccounts = () => Infinity, isTaken = () => false, isAllowedServer = () => true, guildTiming, postWebhook, defaultOfflineWebhook }) {
+  constructor ({ dataDir, tokens, botOptions = {}, flow = Authflow, postWebhook }) {
     super()
-    this.defaultOfflineWebhook = defaultOfflineWebhook
-    this.guildTiming = guildTiming
+    this.setMaxListeners(0) // one per script instance
     this.postWebhook = postWebhook
     this.configFile = path.join(dataDir, 'config.json')
     this.tokens = tokens
-    this.maxAccounts = maxAccounts
-    this.isTaken = isTaken
-    this.isAllowedServer = isAllowedServer
     this.botOptions = botOptions
     this.flow = flow
-    this.addressGrace = addressGrace
     this.conns = new Map()
     this.signIn = null
     fs.mkdirSync(dataDir, { recursive: true })
@@ -391,28 +384,18 @@ class Manager extends EventEmitter {
       if (err.code !== 'ENOENT') throw new Error(`Cannot read ${this.configFile}: ${err.message}`)
       this.config = { accounts: [] }
     }
-    // Per address, shared by every account on that server. No prototype: the keys come from requests.
-    this.config.servers = Object.assign(Object.create(null), this.config.servers)
+    this.config.reconnect ??= {}
+    this.config.jobs ??= []
+    // Keyed by names from requests: no prototype, so "__proto__" is only a name.
+    this.config.scripts = Object.assign(Object.create(null), this.config.scripts)
+    this.config.store = Object.assign(Object.create(null), this.config.store)
     for (const account of this.config.accounts) {
       for (const server of account.servers) this.conns.set(server.id, this.newConn(account, server))
     }
-    if (this.offlineDefaulted) this.save()
-    this.offlineTimer = watchOffline({
-      conns: this.conns,
-      addressOf: conn => this.addressOf(conn),
-      isUp: conn => conn.status === 'online' && !!conn.bot && !inCaptcha(conn) && !inMinehutLobby(conn.readSidebar?.()),
-      post: (...args) => this.sendWebhook(...args),
-      addChat: (conn, text) => this.addChat(conn, text)
-    })
   }
 
   newConn (account, server) {
-    // OFFLINE_WEBHOOK fills every server that never had the field; one cleared on the page ("") stays off.
-    if (this.defaultOfflineWebhook && server.guild?.offlineWebhook === undefined) {
-      server.guild = { ...server.guild, offlineWebhook: this.defaultOfflineWebhook }
-      this.offlineDefaulted = true
-    }
-    return { account, server, wanted: false, status: 'offline', message: '', code: null, chat: [], delay: FIRST_DELAY, bot: null, timer: null, retryAt: null }
+    return { account, server, wanted: false, status: 'offline', message: '', code: null, chat: [], delay: this.timing({ server }).firstDelay, bot: null, timer: null, retryAt: null, holds: new Map(), labels: new Map(), panels: new Map(), world: '', readySince: 0, result: '' }
   }
 
   save () {
@@ -426,7 +409,6 @@ class Manager extends EventEmitter {
   // Not async: the page's request must get these refusals, the sign-in itself finishes later.
   addAccount () {
     if (this.signIn?.state === 'waiting') throw new Error('Another sign-in is already in progress')
-    if (this.config.accounts.length >= this.maxAccounts()) throw new Error(`Your limit is ${this.maxAccounts()} accounts`)
     const id = randomUUID()
     this.signIn = { state: 'waiting', code: null, url: null, error: null }
     this.emit('changed')
@@ -442,8 +424,8 @@ class Manager extends EventEmitter {
       })
       const { profile } = await flow.getMinecraftJavaToken({ fetchProfile: true })
       if (!profile?.name) throw new Error('This Microsoft account does not own Minecraft')
-      // Two users on one account would kick each other off the server forever.
-      if (this.isTaken(profile.id) || this.config.accounts.some(a => a.uuid === profile.id)) throw new Error(`${profile.name} is already added`)
+      // Twice on the same server, the two would kick each other off forever.
+      if (this.config.accounts.some(a => a.uuid === profile.id)) throw new Error(`${profile.name} is already added`)
       this.config.accounts.push({ id, name: profile.name, uuid: profile.id, servers: [] })
       this.signIn = null
       this.save()
@@ -465,13 +447,15 @@ class Manager extends EventEmitter {
   addServer (accountId, address, autoConnect) {
     const account = this.account(accountId)
     const { host, port } = parseAddress(address)
-    if (!this.isAllowedServer(host)) throw new Error(`${host} is not on the allowed server list`)
     if (account.servers.length >= MAX_SERVERS) throw new Error(`An account can have ${MAX_SERVERS} servers`)
     if (account.servers.some(s => s.host === host && s.port === port)) throw new Error('This server is already on the account')
     const server = { id: randomUUID(), host, port, autoConnect: !!autoConnect }
     account.servers.push(server)
-    this.conns.set(server.id, this.newConn(account, server))
+    const conn = this.newConn(account, server)
+    this.conns.set(server.id, conn)
     this.save()
+    this.emit('added', conn)
+    return server.id
   }
 
   removeServer (id) {
@@ -490,55 +474,11 @@ class Manager extends EventEmitter {
     return `${server.host}:${server.port}`
   }
 
-  settings (address) {
-    return (this.config.servers[address] ??= { buttons: [], checkAddress: false })
-  }
-
-  checkKnownAddress (address) {
-    if (![...this.conns.values()].some(conn => this.addressOf(conn) === address)) throw new Error('Unknown server')
-  }
-
-  setCheckAddress (address, value) {
-    this.checkKnownAddress(address)
-    this.settings(address).checkAddress = !!value
-    this.save()
-  }
-
-  setLobbyCommand (address, value) {
-    this.checkKnownAddress(address)
-    this.settings(address).lobbyCommand = String(value ?? '').trim().slice(0, 256)
-    this.save()
-  }
-
-  setGuild (id, values) {
-    const conn = this.conn(id)
-    conn.server.guild = guildSettings(conn.server.guild, values ?? {})
-    this.save()
-  }
-
-  runRanking (id) {
-    const conn = this.conn(id)
-    if (!conn.server.guild?.rankingWebhook) throw new Error('Paste the ranking webhook first')
-    if (conn.status !== 'online' || !conn.runRanking) throw new Error('This connection is not online')
-    if (conn.guildRanking) throw new Error('A ranking is already running')
-    conn.runRanking()
-  }
-
-  setButtons (address, buttons) {
-    this.checkKnownAddress(address)
-    if (!Array.isArray(buttons)) throw new Error('Invalid buttons')
-    const clean = buttons.map(({ label, steps }) => {
-      if (!String(label ?? '').trim()) throw new Error('A button needs a name')
-      parseSteps(steps)
-      return { label: String(label).trim(), steps: String(steps) }
-    })
-    this.settings(address).buttons = clean
-    this.save()
-  }
-
   removeConn (id) {
+    const conn = this.conn(id)
     this.disconnect(id)
     this.conns.delete(id)
+    this.emit('removed', conn)
   }
 
   account (id) {
@@ -553,14 +493,59 @@ class Manager extends EventEmitter {
     return conn
   }
 
+  // ----- reconnect settings -----
+
+  timing ({ server }) {
+    return { ...RECONNECT, ...this.config.reconnect, ...server.reconnect }
+  }
+
+  setReconnect (values) {
+    this.config.reconnect = cleanReconnect(values)
+    this.save()
+  }
+
+  setConnReconnect (id, values) {
+    const { server } = this.conn(id)
+    server.reconnect = cleanReconnect(values)
+    if (!Object.keys(server.reconnect).length) delete server.reconnect
+    this.save()
+  }
+
   // ----- connection lifecycle -----
+
+  // In the game and not held back by any script (a captcha, a lobby): where jobs and group commands may act.
+  isReady (conn) {
+    return conn.status === 'online' && !!conn.bot && conn.holds.size === 0
+  }
+
+  setHold (conn, key, reason) {
+    const before = conn.holds.get(key)
+    if (reason) conn.holds.set(key, String(reason))
+    else conn.holds.delete(key)
+    if (before !== conn.holds.get(key)) this.emit('changed', conn.server.id)
+  }
+
+  setLabel (conn, key, text) {
+    const before = conn.labels.get(key)
+    if (text) conn.labels.set(key, String(text).slice(0, 80))
+    else conn.labels.delete(key)
+    if (before !== conn.labels.get(key)) this.emit('changed', conn.server.id)
+  }
+
+  setPanel (conn, key, panel) {
+    const before = JSON.stringify(conn.panels.get(key) ?? null)
+    if (panel) conn.panels.set(key, panel)
+    else conn.panels.delete(key)
+    if (before !== JSON.stringify(panel ?? null)) {
+      conn.mapsVersion = (conn.mapsVersion ?? 0) + 1 // a panel can show maps
+      this.emit('changed', conn.server.id)
+    }
+  }
 
   connect (id) {
     const conn = this.conn(id)
-    // Added before the list existed, or the list changed since.
-    if (!this.isAllowedServer(conn.server.host)) return this.setStatus(conn, 'offline', 'This server is not on the allowed server list')
     conn.wanted = true
-    conn.delay = FIRST_DELAY
+    conn.delay = this.timing(conn).firstDelay
     if (!conn.bot) this.open(conn)
   }
 
@@ -574,22 +559,27 @@ class Manager extends EventEmitter {
     else this.setStatus(conn, 'offline', '')
   }
 
-  autoConnectAll (gap = 5000, start = 0) {
+  // For scripts: drop the connection and come back after the usual wait.
+  reconnect (id, reason) {
+    const conn = this.conn(id)
+    if (!conn.finish) throw new Error('This connection is not connected')
+    conn.finish(String(reason || 'Reconnect asked by a script'))
+  }
+
+  autoConnectAll (gap = 5000) {
     const ids = [...this.conns.values()].filter(c => c.server.autoConnect).map(c => c.server.id)
     ids.forEach((id, i) => setTimeout(() => {
       if (this.conns.has(id)) this.connect(id)
-    }, start + i * gap).unref())
-    return start + ids.length * gap
+    }, i * gap).unref())
   }
 
   // The real Discord poster, or the one the self-check passes in. A method, not a lambda in the constructor:
   // there the postWebhook option shadowed the imported function and every alert threw "is not a function".
   sendWebhook (...args) {
-    return (this.postWebhook ?? sendWebhook)(...args)
+    return (this.postWebhook ?? postWebhook)(...args)
   }
 
   shutdown () {
-    clearInterval(this.offlineTimer)
     for (const conn of this.conns.values()) {
       conn.wanted = false
       clearTimeout(conn.timer)
@@ -600,11 +590,12 @@ class Manager extends EventEmitter {
   setStatus (conn, status, message) {
     conn.status = status
     conn.message = message
+    this.emit('status', conn)
     this.emit('changed', conn.server.id)
   }
 
-  addChat (conn, text) {
-    conn.chat.push({ at: Date.now(), text: String(text).slice(0, MAX_CHAT_LINE) })
+  addChat (conn, text, clicks = []) {
+    conn.chat.push({ at: Date.now(), text: String(text).slice(0, MAX_CHAT_LINE), ...(clicks.length && { clicks: clicks.slice(0, 20) }) })
     if (conn.chat.length > CHAT_LINES) conn.chat.shift()
     this.emit('changed', conn.server.id)
   }
@@ -634,10 +625,10 @@ class Manager extends EventEmitter {
     fixChatTracking(bot)
     const readTrace = traceConnection(bot)
     conn.readSidebar = trackSidebar(bot, () => this.emit('changed', conn.server.id))
-    conn.captcha = false
+    conn.world = ''
     for (const packet of ['login', 'respawn']) {
-      bot._client.on(packet, ({ worldState }) => {
-        conn.captcha = /captcha/i.test(worldState?.name ?? '') // Minehut's world is minecraft:captcha
+      bot._client.on(packet, ({ worldState }) => { // the world's name, e.g. Minehut's minecraft:captcha
+        conn.world = worldState?.name ?? ''
         this.emit('changed', conn.server.id)
       })
     }
@@ -649,6 +640,9 @@ class Manager extends EventEmitter {
       this.emit('changed', conn.server.id)
     }
     bot._client.on('login', () => { // a server switch leaves the old maps behind
+      // minecraft-protocol keeps the last 1024 chat and action bar packets per account, raw NBT, only for chat reports.
+      // Action bar resends fill it in minutes, megabytes per account; nothing here reports chat. It exists from login on.
+      if (bot._client._lastChatHistory) bot._client._lastChatHistory.capacity = 0
       conn.maps.clear()
       conn.frames.clear()
       mapsChanged()
@@ -673,35 +667,24 @@ class Manager extends EventEmitter {
     let finished = false
     let signedIn = false
     let authFailed = false
-    let spawnedAt = 0
     let kickReason = ''
     let watchdog = null
-    let addressSeen = 0
-    let lobbySent = 0
+    let heardAt = Date.now()
+    conn.readySince = 0
+    bot._client.on('packet', (data, { name }) => { if (!ALIVE_ONLY.includes(name)) heardAt = Date.now() })
 
-    // A network can drop you in its lobby without disconnecting you; only the scoreboard tells.
-    const addressCheck = setInterval(() => {
+    const watch = setInterval(() => {
       if (conn.status !== 'online') return
-      const { lobbyCommand } = this.settings(this.addressOf(conn))
-      if (lobbyCommand && !conn.captcha && inMinehutLobby(conn.readSidebar()) && Date.now() - lobbySent > LOBBY_RETRY) {
-        lobbySent = Date.now()
-        this.addChat(conn, `[client] In the Minehut lobby, sending ${lobbyCommand}`)
-        this.send(conn.server.id, lobbyCommand)
-      }
-      if (conn.captcha || !this.settings(this.addressOf(conn)).checkAddress) { // reconnecting would throw away a captcha in progress
-        addressSeen = Date.now()
-      } else if (showsAddress(conn.readSidebar(), conn.server.host)) {
-        addressSeen = Date.now()
-        conn.delay = FIRST_DELAY
-      } else if (Date.now() - addressSeen > this.addressGrace) {
-        spawnedAt = 0 // keeps the backoff growing, the lobby can last longer than STABLE_AFTER
-        finish('Server address not on the scoreboard')
-      }
+      const { quietLimit } = this.timing(conn)
+      if (Date.now() - heardAt > quietLimit) return finish(`The server sent nothing but keep-alives for ${Math.round(quietLimit / 1000)}s`)
+      if (!this.isReady(conn)) conn.readySince = 0
+      else conn.readySince ||= Date.now()
     }, 1000)
 
     const finish = message => {
       if (finished) return
       finished = true
+      const timing = this.timing(conn)
       if (conn.wanted) {
         this.addChat(conn, `[client] Lost the connection: ${message}`)
         if (kickReason) this.addChat(conn, `[client] Raw kick: ${kickReason}`)
@@ -709,38 +692,45 @@ class Manager extends EventEmitter {
         console.error(new Date().toISOString(), conn.account.name, this.addressOf(conn), message, kickReason, readTrace())
       }
       clearTimeout(watchdog)
-      clearInterval(addressCheck)
-      stopGuild()
+      clearInterval(watch)
+      const stable = conn.readySince && Date.now() - conn.readySince > timing.stableAfter
+      conn.readySince = 0
+      conn.finish = null
       conn.bot = null
       conn.code = null
       bot.removeAllListeners('move')
       bot.on('error', () => {})
       try { bot.end() } catch {}
-      if (spawnedAt && Date.now() - spawnedAt > STABLE_AFTER) conn.delay = FIRST_DELAY
-      if (conn.wanted && (authFailed || blocksReconnect(kickReason))) conn.wanted = false
+      this.emit('left', conn)
+      conn.holds.clear() // all three describe the bot in the game
+      conn.labels.clear()
+      conn.panels.clear()
+      if (stable) conn.delay = timing.firstDelay
+      if (conn.wanted && (authFailed || blocksReconnect(kickReason, timing.stopWords))) conn.wanted = false
       if (!conn.wanted) return this.setStatus(conn, 'offline', message)
-      const retryIn = conn.delay + Math.random() * RETRY_JITTER
+      const retryIn = conn.delay + Math.random() * timing.jitter
       conn.retryAt = Date.now() + retryIn
       conn.timer = setTimeout(() => this.open(conn), retryIn)
-      conn.delay = nextDelay(conn.delay)
+      conn.delay = nextDelay(conn.delay, timing)
       this.setStatus(conn, 'reconnecting', message)
     }
+    conn.finish = finish
 
     bot._client.once('session', () => {
       signedIn = true
       conn.code = null
       this.setStatus(conn, 'connecting', '')
-      watchdog = setTimeout(() => finish('Timed out joining the server'), SPAWN_TIMEOUT)
+      watchdog = setTimeout(() => finish('Timed out joining the server'), this.timing(conn).spawnTimeout)
     })
     bot.on('error', err => {
       const message = err?.message || String(err)
       if (isNetworkError(err)) return finish(message)
-      if (/Status code: 429/.test(message)) {
-        conn.delay = Math.max(conn.delay, RATE_LIMIT_DELAY)
-        return finish('Mojang refused the login: too many logins from this IP (429)')
+      if (isRateLimited(message)) {
+        conn.delay = Math.max(conn.delay, this.timing(conn).rateLimitDelay)
+        return finish('Login refused: too many logins from this IP (429)')
       }
       if (!signedIn && this.botOptions.auth !== 'offline') {
-        authFailed = true
+        authFailed = !/^5\d\d /.test(message) // a Microsoft outage passes, a bad login doesn't
         return finish(`Sign-in failed: ${message}`)
       }
       this.addChat(conn, `[client error] ${message}`) // parse errors don't end the connection
@@ -752,9 +742,9 @@ class Manager extends EventEmitter {
     bot.on('end', reason => finish(conn.wanted ? `Disconnected: ${reason ?? ''}` : ''))
     bot.once('spawn', () => {
       clearTimeout(watchdog)
-      spawnedAt = Date.now()
-      addressSeen = spawnedAt
+      heardAt = Date.now()
       this.setStatus(conn, 'online', '')
+      this.emit('joined', conn)
     })
     // Many servers kick players who refuse their pack. It is never downloaded.
     bot.on('resourcePack', () => {
@@ -766,17 +756,7 @@ class Manager extends EventEmitter {
       sender = data.senderName ? toText(data.senderName) : null
     })
     bot.on('message', (message, position) => {
-      if (position !== 'game_info') this.addChat(conn, chatLine(message, position === 'chat' ? sender : null))
-    })
-    const stopGuild = attachGuild(this, conn, bot, {
-      ready: () => conn.status === 'online' && !conn.captcha && !!conn.readSidebar() && !inMinehutLobby(conn.readSidebar()),
-      plain: plainCaps,
-      flat,
-      lines: item => {
-        const { name, lore } = serializeItem(item)
-        return [name, ...lore].map(line => line.trim()).filter(Boolean)
-      },
-      toText
+      if (position !== 'game_info') this.addChat(conn, chatLine(message, position === 'chat' ? sender : null), chatClicks(message.unsigned ?? message))
     })
     for (const event of ['windowOpen', 'windowClose', 'health', 'move', 'teamUpdated', 'teamCreated', 'teamMemberAdded']) {
       bot.on(event, () => this.emit('changed', conn.server.id))
@@ -806,44 +786,38 @@ class Manager extends EventEmitter {
     this.liveBot(id).chat(clean)
   }
 
-  // Same steps on every online account of a server, each reporting in conn.result.
+  // Same steps on every ready account of a server, each reporting in conn.result.
   runGroup (address, text) {
-    return this.runJobs(address, [{ steps: parseSteps(text) }])
-  }
-
-  // Every button in its saved order. One failing or skipped button must not stop the next.
-  runAll (address) {
-    this.checkKnownAddress(address)
-    const { buttons } = this.settings(address)
-    if (!buttons.length) throw new Error('This server has no buttons')
-    return this.runJobs(address, buttons.map(({ label, steps }) => ({ label, steps: parseSteps(steps) })))
-  }
-
-  runJobs (address, jobs) {
-    const conns = [...this.conns.values()].filter(c => c.status === 'online' && !c.captcha && this.addressOf(c) === address)
-    const report = (conn, result) => {
-      conn.result = result
-      this.emit('changed', conn.server.id)
-    }
+    const steps = parseSteps(text)
+    const conns = [...this.conns.values()].filter(c => this.isReady(c) && this.addressOf(c) === address)
     conns.forEach(async (conn, i) => {
       if (conn.running) return
-      conn.running = true
-      report(conn, 'Running…')
+      this.report(conn, 'Running…')
       await wait(i * STAGGER)
-      const results = []
-      for (const [j, { label, steps }] of jobs.entries()) {
-        const result = namedIn(steps, conn.account.name)
-          ? 'Skipped: named in the command'
-          : await this.runSteps(conn, steps).catch(err => err.message)
-        results.push(label ? `${label}: ${result}` : result)
-        report(conn, [...results, ...(j < jobs.length - 1 ? ['Running…'] : [])].join(' · '))
-      }
-      conn.running = false
+      this.report(conn, await this.exclusive(conn, () => this.runSteps(conn, steps)).catch(err => err.message))
     })
     return { started: conns.length }
   }
 
+  report (conn, result) {
+    conn.result = result
+    this.emit('changed', conn.server.id)
+  }
+
+  // One menu task at a time per account: steps, group commands and scripts all open menus.
+  async exclusive (conn, task) {
+    while (conn.running) await wait(500)
+    conn.running = true
+    try {
+      return await task()
+    } finally {
+      conn.running = false
+    }
+  }
+
+  // An account named in a command skips it, so it never pays itself.
   async runSteps (conn, steps) {
+    if (namedIn(steps, conn.account.name)) return 'Skipped: named in the command'
     const id = conn.server.id
     const results = []
     this.closeMenu(id) // a menu left open would be read as the one the steps open
@@ -916,7 +890,7 @@ class Manager extends EventEmitter {
     const bot = this.liveBot(id)
     const window = bot.currentWindow
     if (!window) throw new Error('No menu is open')
-    if (!Number.isInteger(slot) || slot < 0 || slot >= window.inventoryStart) throw new Error('Invalid slot')
+    if (!Number.isInteger(slot) || slot < 0 || slot >= window.inventoryEnd) throw new Error('Invalid slot') // the player's own slots follow the menu's
     const [mouse, mode] = { left: [0, 0], right: [1, 0], shift: [0, 1] }[button] ?? []
     if (mouse === undefined) throw new Error('Invalid click')
     await bot.clickWindow(slot, mouse, mode)
@@ -957,17 +931,25 @@ class Manager extends EventEmitter {
 
   // ----- what the page sees; tokens are never included -----
 
+  shownState (conn) {
+    return {
+      status: conn.status,
+      message: conn.message,
+      held: [...conn.holds.values()][0] ?? '',
+      label: [...conn.labels.values()].join(' · ')
+    }
+  }
+
   summary () {
     return {
       signIn: this.signIn,
-      maxAccounts: this.maxAccounts(),
       accounts: this.config.accounts.map(account => ({
         id: account.id,
         name: account.name,
         uuid: account.uuid,
         servers: account.servers.map(server => {
           const conn = this.conns.get(server.id)
-          return { ...server, captcha: inCaptcha(conn), where: conn.status === 'online' && conn.bot && !conn.captcha ? serverName(conn.readSidebar()) : '', checkAddress: this.settings(this.addressOf(conn)).checkAddress, lobbyCommand: this.settings(this.addressOf(conn)).lobbyCommand ?? '', status: conn.status, message: conn.message, code: conn.code, retryAt: conn.retryAt }
+          return { ...server, ...this.shownState(conn), code: conn.code, retryAt: conn.retryAt }
         })
       }))
     }
@@ -979,29 +961,23 @@ class Manager extends EventEmitter {
     for (const conn of this.conns.values()) {
       if (conn.status === 'offline') continue
       const address = this.addressOf(conn)
-      if (!groups.has(address)) groups.set(address, { address, buttons: this.settings(address).buttons, accounts: [] })
+      if (!groups.has(address)) groups.set(address, { address, accounts: [] })
       groups.get(address).accounts.push({
         id: conn.server.id,
         name: conn.account.name,
-        status: conn.status,
-        captcha: inCaptcha(conn),
+        ...this.shownState(conn),
         sidebar: conn.status === 'online' && conn.bot ? conn.readSidebar() : null,
-        result: conn.result ?? ''
+        result: conn.result
       })
     }
     return [...groups.values()]
   }
 
-  // Apart from detail(): pictures are large and rarely change, chat and movement would resend them.
+  // Apart from detail(): pictures are large and rarely change, chat and movement would resend them. Newest first.
   maps (id) {
     const conn = this.conn(id)
-    if (conn.status !== 'online' || !conn.bot) return { wall: null, loose: [] }
-    const wall = mapWall(conn.frames, conn.maps)
-    const walled = new Set(wall?.tiles.map(tile => tile.id))
-    return {
-      wall,
-      loose: [...conn.maps].reverse().filter(([mapId]) => !walled.has(mapId)).map(([mapId, pixels]) => ({ id: mapId, pixels: pixels.toString('base64') }))
-    }
+    if (conn.status !== 'online' || !conn.bot) return { maps: [] }
+    return { maps: [...conn.maps].reverse().map(([mapId, pixels]) => ({ id: mapId, pixels: pixels.toString('base64') })) }
   }
 
   detail (id) {
@@ -1011,13 +987,13 @@ class Manager extends EventEmitter {
     return {
       id,
       name: conn.account.name,
-      address: `${conn.server.host}:${conn.server.port}`,
-      status: conn.status,
-      message: conn.message,
+      address: this.addressOf(conn),
+      ...this.shownState(conn),
+      result: conn.result,
       chat: conn.chat,
       sidebar: bot ? conn.readSidebar() : null,
       mapsVersion: conn.mapsVersion ?? 0,
-      captcha: inCaptcha(conn),
+      panels: [...conn.panels].map(([key, panel]) => ({ key, ...panel })),
       menu: window
         ? {
             title: toText(window.title),
@@ -1025,8 +1001,9 @@ class Manager extends EventEmitter {
             slots: window.slots.slice(0, window.inventoryStart).map(serializeItem)
           }
         : null,
-      inventory: bot ? bot.inventory.slots.slice(9, 36).map(serializeItem) : [],
-      hotbar: bot ? bot.inventory.slots.slice(36, 45).map(serializeItem) : [],
+      // With a menu open its own copy of the inventory is the live one, and its slot numbers are what clicks use.
+      inventory: bot ? (window ? window.slots.slice(window.inventoryStart, window.inventoryStart + 27) : bot.inventory.slots.slice(9, 36)).map(serializeItem) : [],
+      hotbar: bot ? (window ? window.slots.slice(window.inventoryStart + 27, window.inventoryEnd) : bot.inventory.slots.slice(36, 45)).map(serializeItem) : [],
       selected: bot?.quickBarSlot ?? 0,
       health: bot?.health ?? null,
       food: bot?.food ?? null,
@@ -1037,4 +1014,4 @@ class Manager extends EventEmitter {
   }
 }
 
-module.exports = { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, serverName, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText, flat }
+module.exports = { Manager, VERSION, RECONNECT, belowShown, blocksReconnect, cleanReconnect, isRateLimited, fillAmounts, parseSteps, chatClicks, chatLine, menuSnapshot, plainCaps, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText, flat }

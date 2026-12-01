@@ -14,55 +14,55 @@
   h1 { font-size: 16px; margin: 0; }
   .brand { display: flex; align-items: center; gap: 6px; }
   .brand img { height: 24px; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px; }
+  nav button[aria-current=page] { border-color: var(--accent); background: #24392b; }
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 16px; width: min(440px, calc(100vw - 32px)); }
   dialog::backdrop { background: rgb(0 0 0 / .6); }
   dialog h3 { margin: 0 0 12px; font-size: 15px; overflow-wrap: anywhere; }
   dialog form { flex-direction: column; gap: 10px; }
-  dialog .actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
+  .actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
   dialog.wide { width: min(640px, calc(100vw - 32px)); }
   dialog input[type=text], dialog input[type=password], select { flex: none; width: 100%; }
-  dialog form.row { flex-direction: row; }
-  dialog form.row input[type=text], dialog form.row input[type=password] { flex: 1 1 140px; width: auto; }
-  input[type=password], input[type=number] { background: #14161a; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; font: inherit; min-width: 0; }
-  input[type=number] { width: 72px; }
-  .user-row { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  input[type=password], input[type=number], input[type=datetime-local] { background: #14161a; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; font: inherit; min-width: 0; }
+  input[type=number] { width: 96px; }
   .maps { display: flex; flex-wrap: wrap; gap: 8px; }
   .map { max-width: 100%; image-rendering: pixelated; background: #14161a; border: 1px solid var(--line); }
   select { background: #14161a; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; font: inherit; }
   .field { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
-  .menu { margin: 0; padding: 4px; min-width: 160px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+  .menu { margin: 0; padding: 4px; min-width: 160px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; max-height: calc(100vh - 16px); overflow-y: auto; } /* a popover is fixed: the page's scroll never reaches what hangs below the screen */
   .menu button { display: block; width: 100%; text-align: left; border: 0; background: none; }
   .menu button:hover { background: #2c3038; }
   .menu label { display: flex; padding: 4px 10px; color: var(--text); }
-  .menu fieldset { border: 1px solid var(--line); border-radius: 4px; margin: 6px 4px; padding: 2px 0 6px; max-width: 340px; }
-  .menu legend { padding: 0 6px; color: var(--dim); font-size: 12px; }
-  .menu fieldset .error { padding: 0 10px; font-size: 12px; }
   .who { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
   .head { width: 24px; height: 24px; flex: none; border-radius: 3px; image-rendering: pixelated; }
   .dots { padding: 0 8px; font-size: 16px; line-height: 24px; }
   h2 { font-size: 13px; margin: 14px 0 6px; color: var(--dim); }
-  main { display: grid; grid-template-columns: minmax(320px, 440px) minmax(0, 1fr); gap: 16px; padding: 16px; }
-  @media (max-width: 800px) { main { grid-template-columns: minmax(0, 1fr); } }
+  main, .page { padding: 16px; }
+  main { display: grid; grid-template-columns: minmax(320px, 440px) minmax(0, 1fr); gap: 16px; }
+  .split { display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); gap: 16px; align-items: start; }
+  @media (max-width: 800px) { main, .split { grid-template-columns: minmax(0, 1fr); } }
   button { background: #2c3038; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
   button:hover { border-color: var(--dim); }
+  button:disabled { opacity: .5; cursor: default; }
   button.primary { background: #2f6b43; border-color: var(--accent); }
   button.danger { color: var(--bad); }
-  input[type=text] { background: #14161a; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; font: inherit; min-width: 0; flex: 1; }
+  input[type=text], input[type=url] { background: #14161a; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; font: inherit; min-width: 0; flex: 1; }
   form { display: flex; gap: 6px; margin: 0; }
   label { display: inline-flex; gap: 4px; align-items: center; color: var(--dim); }
-  .grow { flex: 1; min-width: 200px; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 12px; }
   .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .stack { display: flex; flex-direction: column; gap: 8px; }
   .spread { justify-content: space-between; }
   .server { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
   .server.current { outline: 1px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
   .address { font-weight: 600; overflow-wrap: anywhere; }
   .online { color: var(--accent); }
-  .connecting, .reconnecting { color: var(--warn); }
+  .connecting, .reconnecting, .held { color: var(--warn); }
   .needs-signin { color: var(--warn); font-weight: 600; }
   .offline { color: var(--dim); }
   .note { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
-  .error { color: var(--bad); }
+  .error { color: var(--bad); overflow-wrap: anywhere; }
+  .error:empty { display: none; }
   .code { font: 600 18px ui-monospace, monospace; letter-spacing: 2px; color: var(--warn); }
   .view-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
   .view-row.chat-row { grid-template-columns: minmax(0, 1fr) 240px; }
@@ -70,18 +70,18 @@
   @media (max-width: 1200px) { .view-row, .view-row.chat-row { grid-template-columns: minmax(0, 1fr); } }
   #scoreboard, .board { font: 12px ui-monospace, monospace; overflow-y: auto; max-height: 320px; }
   #notice:not(:empty) { padding: 8px 16px 0; }
-  #group { padding: 16px; }
   .boards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 10px; }
   .board { background: #14161a; border: 1px solid var(--line); border-radius: 4px; padding: 8px; }
   .board .note { font-family: system-ui, sans-serif; margin-bottom: 6px; }
-  .edit { padding: 4px 6px; }
-  .movable { display: inline-flex; gap: 2px; cursor: grab; }
   textarea { background: #14161a; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; font: 13px/1.4 ui-monospace, monospace; width: 100%; resize: vertical; }
+  textarea.source { min-height: 420px; tab-size: 2; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
   .score-title { display: block; text-align: center; margin-bottom: 6px; overflow-wrap: anywhere; }
   .score-line { display: flex; justify-content: space-between; gap: 8px; min-height: 16px; overflow-wrap: anywhere; }
   .score-number { color: var(--bad); flex: none; }
   #chat { height: 220px; overflow-y: auto; background: #14161a; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font: 13px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 6px; }
   .speaker { color: #6cb6ff; }
+  .chat-click { all: unset; color: #7ee787; text-decoration: underline; cursor: pointer; }
+  .chat-click:focus-visible { outline: 2px solid currentColor; }
   .nick { color: #ff5555; font-weight: 700; -webkit-text-stroke: .5px currentColor; } /* the stroke: bold alone barely shows in this font at 13px */
   .grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 3px; }
   .slot { height: 40px; padding: 2px; font-size: 10px; line-height: 1.15; overflow: hidden; background: #2a2d35; border: 1px solid var(--line); border-radius: 3px; color: var(--text); position: relative; text-align: center; word-break: break-word; }
@@ -90,23 +90,35 @@
   .count { position: absolute; right: 2px; bottom: 0; font-weight: 700; color: var(--warn); }
   .keys { user-select: none; }
   kbd { background: #2c3038; border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; font-size: 12px; }
+  .list button { display: block; width: 100%; text-align: left; margin-bottom: 4px; overflow-wrap: anywhere; }
+  .list button[aria-current=true] { border-color: var(--accent); }
+  .checks { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+  th { color: var(--dim); font-weight: 600; font-size: 12px; }
+  .table-wrap { overflow-x: auto; }
+  .settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 </style>
 </head>
 <body>
 <header>
   <h1 class="brand"><img src="/cat-cream.png" alt=""> AFK Client <img src="/cat-tabby.png" alt=""></h1>
+  <nav aria-label="Pages">
+    <button data-page="main" aria-current="page">Accounts</button>
+    <button data-page="group">Group</button>
+    <button data-page="scripts">Scripts</button>
+    <button data-page="jobs">Jobs</button>
+    <button data-page="settings">Settings</button>
+  </nav>
   <div class="row">
     <span id="who" class="note"></span>
     <button id="add-account" class="primary">Add Account</button>
-    <button id="open-group">Group</button>
-    <button id="open-users" hidden>Users</button>
     <button id="open-password">Password</button>
     <button id="logout">Log out</button>
   </div>
 </header>
 <div id="notice" class="error" role="status"></div>
-<div id="group" hidden></div>
 <main id="main">
   <section aria-label="Accounts">
     <div id="sign-in"></div>
@@ -114,6 +126,22 @@
   </section>
   <section id="view" aria-label="Connection" hidden></section>
 </main>
+<div id="group" class="page" hidden></div>
+<div id="scripts" class="page split" hidden>
+  <div class="card">
+    <div id="script-list" class="list"></div>
+    <button id="new-script" class="primary">New script</button>
+  </div>
+  <div id="script-editor"><p class="note">Pick a script, or make a new one.</p></div>
+</div>
+<div id="jobs" class="page" hidden>
+  <div class="card">
+    <div class="row spread"><strong>Jobs</strong><button id="new-job" class="primary">New job</button></div>
+    <p class="note">A job runs a script's action on a schedule, on every connection the script runs on (or the ones picked). Times are Brasília's. A connection that is offline or held when a job is due gets it once when it is back.</p>
+    <div class="table-wrap"><table><thead><tr><th>Job</th><th>Runs</th><th>When</th><th>Next</th><th>Last</th><th></th></tr></thead><tbody id="job-list"></tbody></table></div>
+  </div>
+</div>
+<div id="settings" class="page" hidden></div>
 
 <div id="account-menu" class="menu" popover>
   <button id="menu-add-server" type="button">Add Server</button>
@@ -122,32 +150,6 @@
 
 <div id="server-menu" class="menu" popover>
   <label><input id="menu-auto" type="checkbox"> Auto-connect</label>
-  <label title="Reconnects when no scoreboard line has shown this server's address for a minute. Use it only on servers that display their address."><input id="menu-check" type="checkbox"> Must show address on scoreboard</label>
-  <label class="field" title="Sent when the scoreboard title is MINEHUT, again every 15 seconds until you leave the lobby. Empty turns it off.">Command in the Minehut lobby
-    <input id="menu-lobby" type="text" maxlength="256" placeholder="/join cobble">
-  </label>
-  <fieldset title="Reads /guild on this server and posts to Discord. Needs the account in the game, not in a lobby.">
-    <legend>Guilda</legend>
-    <label><input id="menu-track" type="checkbox" class="guild-input"> Rastrear Guilda</label>
-    <label class="field" title="One message per hour, edited as quests are done: the check and who did it">Webhook das quests
-      <input id="menu-track-hook" type="url" class="guild-input" autocomplete="off" placeholder="https://discord.com/api/webhooks/...">
-    </label>
-    <label class="field" title="Pinged with each hour's new quests. Discord: Developer Mode on, right-click the role, Copy Role ID. Empty pings nobody.">ID do cargo para pingar
-      <input id="menu-role" type="text" inputmode="numeric" class="guild-input" autocomplete="off" placeholder="123456789012345678">
-    </label>
-    <label title="At 00, 03, 06 ... 21h Brasília time, or on arrival later in that 3-hour slot"><input id="menu-ranking" type="checkbox" class="guild-input"> Ranking a cada 3h</label>
-    <label class="field" title="Both rankings, each one message edited in place: the quest ranking and the 3-hour one">Webhook do ranking
-      <input id="menu-ranking-hook" type="url" class="guild-input" autocomplete="off" placeholder="https://discord.com/api/webhooks/...">
-    </label>
-    <button id="menu-run-ranking" type="button">Rodar ranking agora</button>
-    <div id="menu-guild-error" class="error" role="alert"></div>
-  </fieldset>
-  <fieldset title="Posts when this account has been out of the server for 3 minutes (disconnected, reconnecting, on a captcha or stuck in the Minehut lobby), and again when it is back. Disconnect with the button: no post. Empty turns it off.">
-    <legend>Aviso de queda</legend>
-    <label class="field">Webhook
-      <input id="menu-offline-hook" type="url" class="guild-input" autocomplete="off" placeholder="https://discord.com/api/webhooks/...">
-    </label>
-  </fieldset>
   <button id="menu-remove-server" type="button" class="danger">Remove</button>
 </div>
 
@@ -176,6 +178,15 @@
   </div>
 </dialog>
 
+<dialog id="remove-script-dialog" aria-labelledby="remove-script-title">
+  <h3 id="remove-script-title"></h3>
+  <p class="note">The script, its settings, what it saved and its jobs are deleted. It cannot be undone.</p>
+  <div class="actions">
+    <button type="button" data-close>Cancel</button>
+    <button id="remove-script-confirm" type="button" class="danger">Delete script</button>
+  </div>
+</dialog>
+
 <dialog id="password-dialog" aria-labelledby="password-title">
   <h3 id="password-title">Change your password</h3>
   <form id="password-form">
@@ -193,42 +204,32 @@
   </form>
 </dialog>
 
-<dialog id="users-dialog" class="wide" aria-labelledby="users-title">
-  <h3 id="users-title">Users</h3>
-  <div id="users-list"></div>
-  <h2>New user</h2>
-  <form id="new-user-form" class="row">
-    <input id="new-user-name" type="text" placeholder="Username" aria-label="Username" autocomplete="off" required>
-    <input id="new-user-password" type="password" placeholder="Password" aria-label="Password" autocomplete="new-password" minlength="12" maxlength="200" required>
-    <label>Max accounts <input id="new-user-max" type="number" min="0" max="100" value="5" required></label>
-    <button class="primary">Create</button>
-  </form>
-  <div id="users-error" class="error" role="alert"></div>
-  <div class="actions"><button type="button" data-close>Close</button></div>
-</dialog>
-
-<dialog id="remove-user-dialog" aria-labelledby="remove-user-title">
-  <h3 id="remove-user-title"></h3>
-  <p class="note">This disconnects their accounts and deletes their saved logins, buttons and settings. It cannot be undone.</p>
-  <div class="actions">
-    <button type="button" data-close>Cancel</button>
-    <button id="remove-user-confirm" type="button" class="danger">Remove User</button>
-  </div>
-</dialog>
-
-<dialog id="button-dialog" aria-labelledby="button-title">
-  <h3 id="button-title"></h3>
-  <form id="button-form">
-    <label class="field">Name
-      <input id="button-label" type="text" maxlength="40" required>
+<dialog id="job-dialog" class="wide" aria-labelledby="job-title">
+  <h3 id="job-title"></h3>
+  <form id="job-form">
+    <label class="field">Name <input id="job-name" type="text" maxlength="60" required></label>
+    <div class="row">
+      <label class="field" style="flex:1">Script <select id="job-script"></select></label>
+      <label class="field" style="flex:1">Action <select id="job-action"></select></label>
+    </div>
+    <label class="field">When
+      <select id="job-type">
+        <option value="every">Every few minutes or hours</option>
+        <option value="daily">Every day at set times</option>
+        <option value="once">Once</option>
+      </select>
     </label>
-    <label class="field">Steps, one per line
-      <textarea id="button-steps" rows="5" required></textarea>
-    </label>
-    <p class="note">A line is a command, "click 2 chest_minecart" (slot and item), "click all diamond" or "close". Hover a slot in Launch to see its number and item.<br>{shards} is the first number on the scoreboard line with that word and {purse.2} the second. A command with one repeats until it reaches 0. An account named in a command skips the button.</p>
-    <div id="button-error" class="error" role="alert"></div>
+    <div id="job-every" class="row">Every <input id="job-every-n" type="number" min="1" value="30" aria-label="How many"> <select id="job-every-unit" aria-label="Unit"><option value="1">minutes</option><option value="60">hours</option></select></div>
+    <div id="job-daily" class="stack">
+      <label class="field">Times, Brasília <input id="job-times" type="text" placeholder="08:00, 20:30"></label>
+      <div class="checks" id="job-days" role="group" aria-label="Days (none checked: every day)"></div>
+    </div>
+    <label id="job-once" class="field">Date and time, Brasília <input id="job-at" type="datetime-local"></label>
+    <fieldset class="card" style="margin:0"><legend class="note">Connections (none checked: all the script runs on)</legend><div id="job-conns" class="checks"></div></fieldset>
+    <label><input id="job-enabled" type="checkbox" checked> On</label>
+    <div id="job-error" class="error" role="alert"></div>
     <div class="actions">
-      <button id="button-delete" type="button" class="danger">Delete</button>
+      <button id="job-delete" type="button" class="danger">Delete</button>
       <button type="button" data-close>Cancel</button>
       <button class="primary">Save</button>
     </div>
@@ -239,15 +240,21 @@
 // Item names, chat and titles come from servers: only ever render them with textContent.
 const $ = id => document.getElementById(id)
 let currentId = null
+let page = 'main'
 const lastSent = new Map() // per connection, so re-send can't repeat a command on the wrong account
 let held = new Set()
 let summary = null
+let scripts = []
+let jobs = []
 
 function el (tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props)
-  node.append(...children.filter(c => c != null))
+  node.append(...children.flat().filter(c => c != null && c !== false))
   return node
 }
+
+// replaceChildren without the "null" text a missing optional child would leave
+const fill = (node, ...children) => node.replaceChildren(...children.flat().filter(c => c != null && c !== false))
 
 async function act (name, body = {}) {
   return post('/api/action/' + name, body)
@@ -262,6 +269,13 @@ async function post (url, body = {}) {
 
 async function get (url) {
   return loggedIn(await fetch(url))
+}
+
+async function getJson (url) {
+  const res = await get(url)
+  const result = await res.json()
+  if (!res.ok) throw new Error(result.error)
+  return result
 }
 
 function loggedIn (res) {
@@ -280,7 +294,11 @@ const run = (name, body) => act(name, body).then(result => {
 function showError (message) { $('notice').textContent = message }
 
 const STATUS = { online: 'Online', connecting: 'Connecting…', reconnecting: 'Reconnecting…', 'needs-signin': 'Needs sign-in', offline: 'Offline' }
-const CAPTCHA = 'Offline - Captcha'
+// Online but held by a script (a captcha, a lobby) shows the reason instead.
+const statusText = s => s.held ? `Held: ${s.held}` : STATUS[s.status] + (s.label ? ` · ${s.label}` : '')
+const statusClass = s => s.held ? 'held' : s.status
+const brasilia = ms => new Date(ms - 3 * 3600000).toISOString()
+const when = ms => ms ? `${brasilia(ms).slice(8, 10)}/${brasilia(ms).slice(5, 7)} ${brasilia(ms).slice(11, 16)}` : '—'
 
 // Redraw only real changes: replacing a button between press and release loses the click.
 const drawn = new Map()
@@ -290,6 +308,31 @@ function changed (key, value) {
   drawn.set(key, json)
   return true
 }
+
+const allConns = () => (summary?.accounts ?? []).flatMap(account => account.servers.map(server => ({ ...server, name: account.name, address: `${server.host}:${server.port}` })))
+const connName = id => { const c = allConns().find(c => c.id === id); return c ? `${c.name} @ ${c.host}${c.port === 25565 ? '' : ':' + c.port}` : 'removed connection' }
+
+// ----- pages -----
+
+for (const button of document.querySelectorAll('nav button')) {
+  button.onclick = () => showPage(button.dataset.page)
+}
+
+function showPage (name) {
+  releaseKeys()
+  page = name
+  for (const button of document.querySelectorAll('nav button')) button.ariaCurrent = button.dataset.page === name ? 'page' : null
+  for (const id of ['main', 'group', 'scripts', 'jobs', 'settings']) $(id).hidden = id !== name
+  if (name !== 'main' && currentId) closeView()
+  refreshPage()
+}
+
+function refreshPage () {
+  const refreshers = { group: refreshGroups, scripts: refreshScripts, jobs: refreshJobs, settings: refreshSettings }
+  refreshers[page]?.().catch(err => showError(err.message))
+}
+
+// ----- accounts -----
 
 function renderSummary () {
   if (!changed('summary', [summary, currentId])) return
@@ -303,10 +346,8 @@ function renderSummary () {
   } else if (s?.state === 'failed') {
     signIn.append(el('div', { className: 'card error', textContent: 'Sign-in failed: ' + s.error }))
   }
-
-  $('accounts').replaceChildren(...summary.accounts.map(renderAccount),
-    el('p', { className: 'note', textContent: `${summary.accounts.length} of ${summary.maxAccounts} accounts used.` }))
-  if (!summary.accounts.length) $('accounts').append(el('p', { className: 'note', textContent: 'No accounts yet. Click "Add account" to sign in.' }))
+  $('accounts').replaceChildren(...summary.accounts.map(renderAccount))
+  if (!summary.accounts.length) $('accounts').append(el('p', { className: 'note', textContent: 'No accounts yet. Click "Add Account" to sign in.' }))
 }
 
 function renderAccount (account) {
@@ -322,7 +363,6 @@ function renderAccount (account) {
 // ----- account menu and dialogs: outside #accounts, so status updates can't close them -----
 
 let menuAccount = null
-
 let menuServer = null
 
 function openAccountMenu (button, account) {
@@ -336,7 +376,8 @@ function openPopover (id, button) {
   menu.showPopover()
   const box = button.getBoundingClientRect()
   menu.style.left = `${Math.max(8, box.right - menu.offsetWidth)}px`
-  menu.style.top = `${box.bottom + 4}px`
+  // under the button when it fits, else moved up until it does (taller than the screen: it scrolls inside)
+  menu.style.top = `${Math.max(8, Math.min(box.bottom + 4, innerHeight - menu.offsetHeight - 8))}px`
 }
 
 function openDialog (id) {
@@ -383,43 +424,11 @@ for (const button of document.querySelectorAll('[data-close]')) {
 function openServerMenu (button, server) {
   menuServer = server
   $('menu-auto').checked = server.autoConnect
-  $('menu-check').checked = server.checkAddress
-  $('menu-lobby').value = server.lobbyCommand
-  showGuild(server.guild ?? {})
-  $('menu-guild-error').textContent = ''
   openPopover('server-menu', button)
   $('menu-auto').focus()
 }
 
 $('menu-auto').onchange = e => run('setAutoConnect', { id: menuServer.id, value: e.target.checked })
-$('menu-check').onchange = e => run('setCheckAddress', { address: `${menuServer.host}:${menuServer.port}`, value: e.target.checked })
-$('menu-lobby').onchange = e => run('setLobbyCommand', { address: `${menuServer.host}:${menuServer.port}`, value: e.target.value })
-function showGuild (guild) {
-  $('menu-track').checked = !!guild.track
-  $('menu-track-hook').value = guild.trackWebhook ?? ''
-  $('menu-role').value = guild.roleId ?? ''
-  $('menu-ranking').checked = !!guild.ranking
-  $('menu-ranking-hook').value = guild.rankingWebhook ?? ''
-  $('menu-offline-hook').value = guild.offlineWebhook ?? ''
-}
-for (const input of document.querySelectorAll('.guild-input')) {
-  input.onchange = () => {
-    const server = menuServer
-    const values = { id: server.id, track: $('menu-track').checked, trackWebhook: $('menu-track-hook').value, roleId: $('menu-role').value, ranking: $('menu-ranking').checked, rankingWebhook: $('menu-ranking-hook').value, offlineWebhook: $('menu-offline-hook').value }
-    act('setGuild', values)
-      .then(() => {
-        $('menu-guild-error').textContent = ''
-        server.guild = { ...server.guild, ...values }
-      })
-      .catch(err => {
-        $('menu-guild-error').textContent = err.message
-        showGuild(server.guild ?? {}) // back to what is saved
-      })
-  }
-}
-$('menu-run-ranking').onclick = () => act('runRanking', { id: menuServer.id })
-  .then(() => { $('menu-guild-error').textContent = 'Ranking started, progress in the chat of Launch' })
-  .catch(err => { $('menu-guild-error').textContent = err.message })
 $('menu-remove-server').onclick = () => {
   $('server-menu').hidePopover()
   if (currentId === menuServer.id) closeView()
@@ -431,7 +440,7 @@ function renderServer (server) {
   return el('div', { className: 'server' + (server.id === currentId ? ' current' : '') },
     el('div', { className: 'row spread' },
       el('span', { className: 'address', textContent: server.port === 25565 ? server.host : `${server.host}:${server.port}` }),
-      el('span', {}, el('span', { className: server.captcha ? 'needs-signin' : server.status, textContent: server.captcha ? CAPTCHA : STATUS[server.status] + (server.where ? ` · ${server.where}` : '') }), ' ', server.retryAt ? el('span', { className: 'note retry', dataset_retry: server.retryAt }) : null, ' ',
+      el('span', {}, el('span', { className: statusClass(server), textContent: statusText(server) }), ' ', server.retryAt ? el('span', { className: 'note retry', dataset_retry: server.retryAt }) : null, ' ',
         el('button', { className: 'dots', textContent: '⋮', ariaLabel: 'Options for ' + server.host, ariaHasPopup: 'menu', onclick: e => openServerMenu(e.currentTarget, server) }))),
     server.code ? el('div', {}, el('a', { href: server.code.url, target: '_blank', rel: 'noreferrer', textContent: server.code.url, style: 'color:inherit' }), el('div', { className: 'code', textContent: server.code.code })) : null,
     server.message ? el('div', { className: 'note', textContent: server.message }) : null,
@@ -444,14 +453,18 @@ function renderServer (server) {
 
 // ----- connection view -----
 
+let lastDetail = null
+
 function openView (id) {
   releaseKeys()
   currentId = id
+  lastDetail = null
   $('view').hidden = false
   $('view').replaceChildren(
     el('div', { id: 'maps-card', className: 'card', hidden: true },
       el('h2', { textContent: 'Maps', style: 'margin-top:0' }),
       el('div', { id: 'maps', className: 'maps' })),
+    el('div', { id: 'panels' }),
     el('div', { className: 'view-row chat-row' }, el('div', { className: 'card' },
       el('div', { className: 'row spread' },
         el('strong', { id: 'view-title' }),
@@ -464,6 +477,7 @@ function openView (id) {
         el('button', { textContent: 'Send' }),
         el('button', { id: 'resend', type: 'button', textContent: 'Re-send last', disabled: !lastSent.has(id), title: lastSent.get(id) ?? '', onclick: () => sendText(lastSent.get(currentId)) }))),
     el('div', { className: 'card', id: 'scoreboard' })),
+    el('div', { className: 'card', id: 'view-scripts' }),
     el('div', { className: 'view-row' }, el('div', { className: 'card', id: 'menu-card' }),
     el('div', { className: 'card' },
       el('h2', { textContent: 'Movement', style: 'margin-top:0' }),
@@ -475,11 +489,7 @@ function openView (id) {
         el('button', { textContent: 'Use held item', onclick: () => run('useItem', { id: currentId }) })),
       el('h2', { textContent: 'Inventory' }),
       el('div', { id: 'inventory', className: 'grid' }))))
-  drawn.delete('sidebar')
-  drawn.delete('mapsVersion')
-  drawn.delete('menu')
-  drawn.delete('items')
-  drawn.delete('chat')
+  for (const key of ['sidebar', 'mapsVersion', 'menu', 'items', 'chat', 'view-scripts', 'panels']) drawn.delete(key)
   refreshDetail(true)
   renderSummary()
 }
@@ -520,10 +530,34 @@ function slotNode (item, options = {}) {
   return node
 }
 
+// What clicking a chat part does in Minecraft. Only http(s) links open: the server picks the url.
+function chatClick ({ action, value }) {
+  if (action === 'run_command') return sendText(value.startsWith('/') ? value : '/' + value)
+  if (action === 'suggest_command') { $('chat-text').value = value; return $('chat-text').focus() }
+  if (action === 'open_url' && /^https?:\/\//i.test(value)) return window.open(value, '_blank', 'noopener')
+  if (action === 'copy_to_clipboard') navigator.clipboard?.writeText(value).catch(() => {})
+}
+
+// The line with its clickable parts turned into buttons, matched in order; a part not found in the text goes at the end.
+function clickNodes (line) {
+  const nodes = []
+  const missing = []
+  let rest = line.text
+  for (const click of line.clicks) {
+    const button = el('button', { type: 'button', className: 'chat-click', textContent: click.label || `[${click.action}]`, title: `${click.action}: ${click.value}`, onclick: () => chatClick(click) })
+    const at = click.label ? rest.indexOf(click.label) : -1
+    if (at < 0) { missing.push(' ', button); continue }
+    nodes.push(rest.slice(0, at), button)
+    rest = rest.slice(at + click.label.length)
+  }
+  return [...nodes, rest, ...missing]
+}
+
 function chatNodes (lines, name) {
   const nick = new RegExp(`(${name.replace(/\W/g, '')})`, 'gi') // the capture keeps matches in split(), at odd positions
   const marked = text => text.split(nick).map((part, j) => j % 2 ? el('strong', { className: 'nick', textContent: part }) : part)
   return lines.flatMap((line, i) => {
+    if (line.clicks) return [...(i ? ['\n'] : []), ...clickNodes(line)]
     // shortcut: guesses the speaker from the line's shape, so "TIP: hello" is colored too; servers format chat freely.
     const speaker = /^(<[^>]+>|.{1,48}?(?= » |: ))/.exec(line.text)?.[0]
     return [
@@ -552,14 +586,20 @@ function mapCanvas (columns, rows, tiles, label) {
   return canvas
 }
 
+// The walls come from scripts (map-wall), the pictures from the connection; a map on a wall is not shown twice.
 async function refreshMaps (id) {
   const res = await get('/api/maps?id=' + encodeURIComponent(id))
   if (!res.ok || id !== currentId) return
-  const { wall, loose } = await res.json()
-  $('maps-card').hidden = !wall && !loose.length
-  $('maps').replaceChildren(
-    ...(wall ? [mapCanvas(wall.columns, wall.rows, wall.tiles, 'Wall of maps')] : []),
-    ...loose.map(map => mapCanvas(1, 1, [map], 'Map ' + map.id)))
+  const { maps } = await res.json()
+  const pixels = new Map(maps.map(map => [map.id, map.pixels]))
+  const walls = (lastDetail?.panels ?? []).filter(panel => panel.wall)
+  const walled = new Set(walls.flatMap(panel => panel.wall.tiles.map(tile => tile.id)))
+  const canvases = [
+    ...walls.map(panel => mapCanvas(panel.wall.columns, panel.wall.rows, panel.wall.tiles.filter(tile => pixels.has(tile.id)).map(tile => ({ ...tile, pixels: pixels.get(tile.id) })), panel.title)),
+    ...maps.filter(map => !walled.has(map.id)).map(map => mapCanvas(1, 1, [map], 'Map ' + map.id))
+  ]
+  $('maps-card').hidden = !canvases.length
+  $('maps').replaceChildren(...canvases)
 }
 
 function mapImage (context, encoded) {
@@ -575,11 +615,20 @@ function mapImage (context, encoded) {
   return image
 }
 
+// Script buttons: on one connection (id) or every one on a server (address).
+function actionButtons (groups, target) {
+  return groups.map(({ script, actions }) => el('div', { className: 'row', style: 'margin-top:6px' },
+    el('span', { className: 'note', textContent: script }),
+    ...actions.map(action => el('button', { className: 'primary', textContent: action, onclick: () => run('runAction', { name: script, action, ...target }) })),
+    actions.length > 1 ? el('button', { textContent: 'Run all', title: actions.join(' → '), onclick: () => run('runScriptAll', { name: script, ...target }) }) : null))
+}
+
 function renderDetail (d, scrollChat) {
+  lastDetail = d
   $('view-title').textContent = `${d.name} on ${d.address}`
-  if (d.captcha) $('view-status').textContent = `${CAPTCHA}: read the map and answer in chat`
+  if (d.held) $('view-status').textContent = `Held: ${d.held}`
   else if (d.status !== 'online') $('view-status').textContent = `${STATUS[d.status]} ${d.message}`
-  else if ($('view-status').textContent.startsWith(STATUS.offline) || !$('view-status').dataset.ok) { $('view-status').textContent = 'Online'; $('view-status').dataset.ok = 1 }
+  else if ($('view-status').textContent.startsWith(STATUS.offline) || $('view-status').textContent.startsWith('Held') || !$('view-status').dataset.ok) { $('view-status').textContent = 'Online' + (d.label ? ` · ${d.label}` : ''); $('view-status').dataset.ok = 1 }
 
   const chat = $('chat')
   const stuck = scrollChat || chat.scrollTop + chat.clientHeight >= chat.scrollHeight - 20
@@ -590,11 +639,19 @@ function renderDetail (d, scrollChat) {
   }
   if (stuck) chat.scrollTop = chat.scrollHeight
 
-  if (changed('sidebar', [d.id, d.sidebar])) {
-    $('scoreboard').replaceChildren(...sidebarNodes(d.sidebar))
-  }
-
+  if (changed('sidebar', [d.id, d.sidebar])) $('scoreboard').replaceChildren(...sidebarNodes(d.sidebar))
   if (changed('mapsVersion', [d.id, d.mapsVersion])) refreshMaps(d.id)
+  if (changed('view-scripts', [d.id, d.scripts, d.result])) {
+    fill($('view-scripts'), el('h2', { textContent: 'Script actions', style: 'margin-top:0' }),
+      ...(d.scripts.length ? actionButtons(d.scripts, { id: d.id }) : [el('p', { className: 'note', textContent: 'No script with actions runs on this connection. See Scripts.' })]),
+      d.result ? el('p', { className: 'note', textContent: 'Last: ' + d.result }) : null)
+  }
+  // Panels with text (a script's status); the map walls go with the maps.
+  if (changed('panels', [d.id, d.panels])) {
+    $('panels').replaceChildren(...d.panels.filter(panel => panel.lines).map(panel => el('div', { className: 'card' },
+      el('h2', { textContent: panel.title ?? panel.key, style: 'margin-top:0' }),
+      ...panel.lines.map(line => el('div', { textContent: String(line) })))))
+  }
 
   const card = $('menu-card')
   if (!changed('menu', [d.id, d.menu])) {
@@ -616,12 +673,17 @@ function renderDetail (d, scrollChat) {
   $('position').textContent = d.position
     ? `Position ${d.position.join(', ')} · Health ${Math.round(d.health)} · Food ${d.food} · Facing ${compass(d.yaw)}`
     : ''
-  if (changed('items', [d.id, d.hotbar, d.selected, d.inventory])) {
-    $('hotbar').replaceChildren(...Array.from({ length: 9 }, (_, i) => slotNode(d.hotbar[i], {
+  if (changed('items', [d.id, d.hotbar, d.selected, d.inventory, d.menu?.size])) {
+    // With a menu open these click into it, so items can go to and from the container.
+    const menuClick = slot => d.menu && {
+      click: e => run('click', { id: currentId, slot, button: e.shiftKey ? 'shift' : 'left' }),
+      rightClick: () => run('click', { id: currentId, slot, button: 'right' })
+    }
+    $('hotbar').replaceChildren(...Array.from({ length: 9 }, (_, i) => slotNode(d.hotbar[i], menuClick(d.menu?.size + 27 + i) || {
       selected: i === d.selected,
       click: () => run('selectHotbar', { id: currentId, slot: i })
     })))
-    $('inventory').replaceChildren(...d.inventory.map(item => slotNode(item)))
+    $('inventory').replaceChildren(...d.inventory.map((item, i) => slotNode(item, menuClick(d.menu?.size + i) || {})))
   }
 }
 
@@ -634,53 +696,18 @@ function compass (yaw) {
 // ----- group view -----
 
 let groups = []
-let editing = null
 const groupNodes = new Map() // kept between redraws, so a half-typed command survives
 
 function groupNode (address) {
-  const buttons = el('div', { className: 'row' })
+  const buttons = el('div')
   const boards = el('div', { className: 'boards' })
   const input = el('input', { type: 'text', maxLength: 256, placeholder: '/command for every account, {shards} reads the scoreboard', ariaLabel: `Command for every account on ${address}` })
   const form = el('form', { style: 'margin-top:8px', onsubmit: e => {
     e.preventDefault()
     act('runGroup', { address, text: input.value }).then(() => { input.value = '' }).catch(err => showError(err.message))
   } }, input, el('button', { textContent: 'Send' }))
-  const root = el('div', { className: 'card' }, el('div', { className: 'address', style: 'margin-bottom:8px', textContent: address.replace(/:25565$/, '') }), buttons, form, boards)
+  const root = el('div', { className: 'card' }, el('div', { className: 'address', textContent: address.replace(/:25565$/, '') }), buttons, form, boards)
   return { root, buttons, boards }
-}
-
-function openButtonDialog (address, index) {
-  const button = groups.find(g => g.address === address).buttons[index]
-  editing = { address, index }
-  $('button-title').textContent = `${button ? 'Edit' : 'Add'} button on ${address.replace(/:25565$/, '')}`
-  $('button-label').value = button?.label ?? ''
-  $('button-steps').value = button?.steps ?? ''
-  $('button-error').textContent = ''
-  $('button-delete').hidden = !button
-  $('button-dialog').showModal()
-}
-
-function saveButtons (change) {
-  const buttons = [...groups.find(g => g.address === editing.address).buttons]
-  change(buttons)
-  act('setButtons', { address: editing.address, buttons })
-    .then(() => { $('button-dialog').close(); refreshGroups() })
-    .catch(err => { $('button-error').textContent = err.message })
-}
-
-$('button-form').onsubmit = e => {
-  e.preventDefault()
-  saveButtons(buttons => buttons.splice(editing.index, 1, { label: $('button-label').value, steps: $('button-steps').value }))
-}
-$('button-delete').onclick = () => saveButtons(buttons => buttons.splice(editing.index, 1))
-
-let dragged = null
-
-function moveButton (address, from, to) {
-  const buttons = [...groups.find(g => g.address === address).buttons]
-  if (from === to || to < 0 || to >= buttons.length) return
-  buttons.splice(to, 0, buttons.splice(from, 1)[0])
-  act('setButtons', { address, buttons }).then(refreshGroups).catch(err => showError(err.message))
 }
 
 function renderGroups () {
@@ -697,34 +724,9 @@ function renderGroups () {
     if (!groupNodes.has(group.address)) groupNodes.set(group.address, groupNode(group.address))
     const node = groupNodes.get(group.address)
     if (!node.root.isConnected) box.append(node.root)
-    if (changed('buttons ' + group.address, group.buttons)) {
-      node.buttons.replaceChildren(
-        ...(group.buttons.length ? [el('button', { textContent: 'Run All', title: group.buttons.map(b => b.label).join(' → '), onclick: () => run('runAll', { address: group.address }) })] : []),
-        ...group.buttons.map((button, i) => el('span', {
-          className: 'movable',
-          draggable: true,
-          ondragstart: e => {
-            dragged = { address: group.address, index: i }
-            e.dataTransfer.effectAllowed = 'move'
-          },
-          ondragover: e => { if (dragged?.address === group.address) e.preventDefault() },
-          ondrop: e => {
-            e.preventDefault()
-            moveButton(group.address, dragged.index, i)
-          },
-          ondragend: () => { dragged = null }
-        },
-        el('button', { className: 'primary', textContent: button.label, title: button.steps + '\n\nDrag to reorder, or Ctrl+arrow keys', onclick: () => run('runGroup', { address: group.address, text: button.steps }), onkeydown: e => {
-          const step = e.ctrlKey ? { ArrowLeft: -1, ArrowRight: 1 }[e.key] : 0
-          if (!step) return
-          e.preventDefault()
-          moveButton(group.address, i, i + step)
-        } }),
-        el('button', { className: 'edit', textContent: '✎', ariaLabel: 'Edit ' + button.label, onclick: () => openButtonDialog(group.address, i) }))),
-        el('button', { textContent: '+ Add button', onclick: () => openButtonDialog(group.address, group.buttons.length) }))
-    }
+    if (changed('buttons ' + group.address, group.scripts)) node.buttons.replaceChildren(...actionButtons(group.scripts, { address: group.address }))
     node.boards.replaceChildren(...group.accounts.map(account => el('div', { className: 'board' },
-      el('strong', { textContent: account.name }), ' ', el('span', { className: account.captcha ? 'needs-signin' : account.status, textContent: account.captcha ? CAPTCHA : STATUS[account.status] }),
+      el('strong', { textContent: account.name }), ' ', el('span', { className: statusClass(account), textContent: statusText(account) }),
       account.result ? el('div', { className: 'note', textContent: account.result }) : null,
       ...sidebarNodes(account.sidebar))))
   }
@@ -733,18 +735,340 @@ function renderGroups () {
 }
 
 async function refreshGroups () {
-  if ($('group').hidden) return
-  groups = await (await get('/api/groups')).json()
+  if (page !== 'group') return
+  groups = await getJson('/api/groups')
   renderGroups()
 }
 
-$('open-group').onclick = () => {
-  const open = $('group').hidden
-  closeView()
-  $('group').hidden = !open
-  $('main').hidden = open
-  $('open-group').textContent = open ? 'Accounts' : 'Group'
-  refreshGroups()
+// ----- scripts -----
+
+let selected = null // script name, or '' for a new one
+const drafts = new Map() // unsaved source per script, so switching scripts loses nothing
+const TEMPLATE = `// A script runs on the connections picked under "Runs on". Everything ctx can do is in the README.
+module.exports = {
+  description: 'What this script does',
+  settings: {
+    command: { label: 'Command to send', default: '/daily' }
+  },
+  // Each time the bot is in the game. What it starts (ctx.on, ctx.every, ctx.after) stops when it leaves.
+  onJoin (ctx) {
+    ctx.on('message', message => {
+      if (ctx.plain(message.toString()).includes('daily reward is ready')) ctx.say(ctx.settings.command)
+    })
+  },
+  // Buttons on the page, and what jobs can run.
+  actions: {
+    'Claim daily': async ctx => {
+      ctx.say(ctx.settings.command)
+      const menu = await ctx.waitForMenu()
+      return menu ? 'Opened ' + menu.title : 'No menu opened'
+    }
+  }
+}
+`
+
+async function refreshScripts () {
+  if (page !== 'scripts') return
+  scripts = await getJson('/api/scripts')
+  if (!changed('script-list', scripts.map(s => [s.name, s.error, s.running.length, s.running.some(r => r.error)]).concat([selected]))) return renderScriptStatus()
+  $('script-list').replaceChildren(...scripts.map(s => el('button', {
+    ariaCurrent: s.name === selected ? 'true' : null,
+    onclick: () => selectScript(s.name)
+  }, el('strong', { textContent: s.name }), el('div', { className: s.error || s.running.some(r => r.error) ? 'error' : 'note', textContent: s.error ? 'Does not compile' : s.running.some(r => r.error) ? 'Error on a connection' : `${s.running.length} connection${s.running.length === 1 ? '' : 's'}` }))))
+  if (selected !== null && selected !== '' && !scripts.some(s => s.name === selected)) selectScript(null)
+  renderScriptStatus()
+}
+
+$('new-script').onclick = () => selectScript('')
+
+function selectScript (name) {
+  selected = name
+  drawn.delete('script-list')
+  drawn.delete('script-status')
+  if (name === null) return $('script-editor').replaceChildren(el('p', { className: 'note', textContent: 'Pick a script, or make a new one.' }))
+  const script = scripts.find(s => s.name === name)
+  renderScriptEditor(script)
+  refreshScripts()
+}
+
+function renderScriptEditor (script) {
+  const isNew = !script
+  const source = el('textarea', { className: 'source', spellcheck: false, ariaLabel: 'Script source', value: drafts.get(script?.name ?? '') ?? script?.source ?? TEMPLATE })
+  source.oninput = () => drafts.set(script?.name ?? '', source.value)
+  // Tab indents instead of leaving the box; Esc then Tab still moves on.
+  let escaped = false
+  source.onkeydown = e => {
+    if (e.key === 'Escape') escaped = true
+    if (e.key !== 'Tab' || escaped || e.shiftKey) { escaped = e.key === 'Escape'; return }
+    e.preventDefault()
+    source.setRangeText('  ', source.selectionStart, source.selectionEnd, 'end')
+    drafts.set(script?.name ?? '', source.value)
+  }
+  const name = el('input', { type: 'text', value: script?.name ?? '', placeholder: 'my-script', maxLength: 40, ariaLabel: 'Script name', disabled: !isNew })
+  const error = el('div', { className: 'error', role: 'alert', id: 'script-save-error' })
+  const save = () => {
+    const target = isNew ? name.value.trim() : script.name
+    act('saveScript', { name: target, source: source.value })
+      .then(() => {
+        drafts.delete(script?.name ?? '')
+        error.textContent = ''
+        selected = target
+        return refreshScripts().then(() => selectScript(target))
+      })
+      .catch(err => { error.textContent = err.message })
+  }
+  fill($('script-editor'), el('div', { className: 'card stack' },
+    el('div', { className: 'row' }, isNew ? name : el('strong', { textContent: script.name }), el('span', { className: 'note', textContent: script?.description ?? 'New script: name it, write it, save.' })),
+    el('div', { id: 'script-status' }),
+    source,
+    error,
+    el('div', { className: 'actions' },
+      isNew ? null : el('button', { className: 'danger', textContent: 'Delete', onclick: () => {
+        $('remove-script-title').textContent = `Delete ${script.name}?`
+        $('remove-script-confirm').onclick = () => act('deleteScript', { name: script.name }).then(() => { $('remove-script-dialog').close(); drafts.delete(script.name); selectScript(null); refreshScripts() }).catch(err => showError(err.message))
+        $('remove-script-dialog').showModal()
+      } }),
+      isNew ? null : el('button', { textContent: 'Undo changes', onclick: () => { drafts.delete(script.name); source.value = script.source } }),
+      el('button', { className: 'primary', textContent: 'Save', onclick: save }))),
+  isNew ? null : targetsCard(script),
+  isNew || !Object.keys(script.settings).length ? null : settingsCard(script))
+}
+
+// Errors and where it runs change while the editor is open; the text being typed does not.
+function renderScriptStatus () {
+  const box = $('script-status')
+  const script = scripts.find(s => s.name === selected)
+  if (!box || !script || !changed('script-status', [script.error, script.running])) return
+  fill(box,
+    script.error ? el('div', { className: 'error', textContent: 'Does not compile, runs nowhere: ' + script.error }) : null,
+    ...script.running.filter(r => r.error).map(r => el('div', { className: 'error', textContent: `${connName(r.id)}: ${r.error}` })),
+    el('div', { className: 'note', textContent: script.actions.length ? `Actions: ${script.actions.join(', ')}` : 'No actions' }))
+}
+
+function targetsCard (script) {
+  const t = script.targets
+  const addresses = [...new Set(allConns().map(c => c.address))]
+  const all = el('input', { type: 'checkbox', checked: t.all })
+  const boxes = (list, chosen, label) => list.map(value => {
+    const box = el('input', { type: 'checkbox', checked: chosen.includes(value), value })
+    return { box, node: el('label', {}, box, label(value)) }
+  })
+  const addressBoxes = boxes(addresses, t.addresses, a => a.replace(/:25565$/, ''))
+  const connBoxes = boxes(allConns().map(c => c.id), t.conns, connName)
+  const save = () => run('setScriptTargets', { name: script.name, targets: { all: all.checked, addresses: addressBoxes.filter(b => b.box.checked).map(b => b.box.value), conns: connBoxes.filter(b => b.box.checked).map(b => b.box.value) } }).then(refreshScripts)
+  for (const box of [all, ...addressBoxes.map(b => b.box), ...connBoxes.map(b => b.box)]) box.onchange = save
+  return el('div', { className: 'card stack' },
+    el('strong', { textContent: 'Runs on' }),
+    el('label', {}, all, 'Every connection'),
+    el('div', { className: 'note', textContent: 'Every account on these servers:' }),
+    el('div', { className: 'checks' }, addressBoxes.length ? addressBoxes.map(b => b.node) : el('span', { className: 'note', textContent: 'No servers yet' })),
+    el('div', { className: 'note', textContent: 'These connections:' }),
+    el('div', { className: 'checks' }, connBoxes.map(b => b.node)))
+}
+
+// One input per setting. With a connection picked, an empty box means "use the script's value".
+function settingInput (key, declared, value, inherited) {
+  const label = declared.label ?? key
+  if (declared.type === 'checkbox') {
+    if (inherited === undefined) return el('label', { title: declared.help ?? '' }, el('input', { type: 'checkbox', checked: !!value, name: key }), label)
+    const select = el('select', { name: key, ariaLabel: label }, ...[['', `Script's (${inherited ? 'on' : 'off'})`], ['true', 'On'], ['false', 'Off']].map(([v, t]) => el('option', { value: v, textContent: t, selected: String(value ?? '') === v })))
+    return el('label', { className: 'field', title: declared.help ?? '' }, label, select)
+  }
+  const props = { name: key, value: value ?? '', placeholder: inherited === undefined ? '' : String(inherited ?? ''), ariaLabel: label }
+  const input = declared.type === 'textarea' ? el('textarea', { ...props, rows: 3 }) : el('input', { ...props, type: declared.type === 'number' ? 'number' : 'text', style: declared.type === 'number' ? 'width:100%' : '' })
+  return el('label', { className: 'field', title: declared.help ?? '' }, label, input, declared.help ? el('span', { className: 'note', textContent: declared.help }) : null)
+}
+
+function readSettings (form, settings, partial) {
+  const values = {}
+  for (const [key, declared] of Object.entries(settings)) {
+    const input = form.elements[key]
+    if (declared.type === 'checkbox') values[key] = partial ? (input.value === '' ? null : input.value === 'true') : input.checked
+    else if (partial && input.value === '') values[key] = null
+    else values[key] = declared.type === 'number' ? Number(input.value) : input.value
+  }
+  return values
+}
+
+function settingsCard (script) {
+  const error = el('div', { className: 'error', role: 'alert' })
+  const defaults = el('form', { className: 'stack' }, ...Object.entries(script.settings).map(([key, d]) => settingInput(key, d, script.values[key])), el('div', { className: 'actions' }, el('button', { className: 'primary', textContent: 'Save settings' })))
+  defaults.onsubmit = e => {
+    e.preventDefault()
+    act('setScriptSettings', { name: script.name, values: readSettings(defaults, script.settings, false) }).then(() => { error.textContent = 'Saved'; refreshScripts() }).catch(err => { error.textContent = err.message })
+  }
+  const running = script.running.map(r => r.id)
+  const pick = el('select', { ariaLabel: 'Connection' }, el('option', { value: '', textContent: 'Pick a connection…' }), ...running.map(id => el('option', { value: id, textContent: connName(id) + (script.overrides[id] ? ' (changed)' : '') })))
+  const override = el('div')
+  pick.onchange = () => {
+    const id = pick.value
+    if (!id) return override.replaceChildren()
+    const own = script.overrides[id] ?? {}
+    const form = el('form', { className: 'stack' }, ...Object.entries(script.settings).map(([key, d]) => settingInput(key, d, own[key], script.values[key])),
+      el('div', { className: 'actions' }, el('button', { className: 'primary', textContent: 'Save for this connection' })))
+    form.onsubmit = e => {
+      e.preventDefault()
+      act('setScriptOverride', { name: script.name, id, values: readSettings(form, script.settings, true) }).then(() => { error.textContent = 'Saved'; refreshScripts() }).catch(err => { error.textContent = err.message })
+    }
+    override.replaceChildren(form)
+  }
+  return el('div', { className: 'card stack' },
+    el('strong', { textContent: 'Settings' }),
+    defaults,
+    el('strong', { textContent: 'For one connection' }),
+    el('p', { className: 'note', textContent: 'Empty boxes use the values above.' }),
+    running.length ? pick : el('p', { className: 'note', textContent: 'The script runs on no connection yet.' }),
+    override,
+    error)
+}
+
+// ----- jobs -----
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+let editingJob = null
+
+function scheduleText (s) {
+  if (s.type === 'every') return s.minutes % 60 ? `Every ${s.minutes} min` : `Every ${s.minutes / 60} h`
+  if (s.type === 'once') return `Once, ${when(s.at)}`
+  return `${s.days.length ? s.days.map(d => DAYS[d]).join(', ') : 'Every day'} at ${s.times.join(', ')}`
+}
+
+async function refreshJobs () {
+  if (page !== 'jobs') return
+  ;[jobs, scripts] = await Promise.all([getJson('/api/jobs'), getJson('/api/scripts')])
+  if (!changed('jobs', jobs)) return
+  $('job-list').replaceChildren(...jobs.map(job => el('tr', {},
+    el('td', {}, el('strong', { textContent: job.name }), job.enabled ? null : el('div', { className: 'note', textContent: 'Off' })),
+    el('td', { textContent: `${job.script} → ${job.action}` + (job.conns.length ? ` (${job.conns.length} picked)` : '') }),
+    el('td', { textContent: scheduleText(job.schedule) }),
+    el('td', {}, when(job.next), job.pending.length ? el('div', { className: 'note', textContent: `Waiting for ${job.pending.map(connName).join(', ')}` }) : null),
+    el('td', {}, job.last ? [el('div', { className: 'note', textContent: when(job.last.at) }), ...Object.entries(job.last.results).map(([id, result]) => el('div', { className: 'note', textContent: `${connName(id)}: ${result}` }))] : '—'),
+    el('td', {}, el('div', { className: 'row' },
+      el('button', { textContent: 'Run now', onclick: () => run('runJob', { id: job.id }).then(refreshJobs) }),
+      el('button', { textContent: 'Edit', onclick: () => openJob(job) }))))))
+  if (!jobs.length) $('job-list').append(el('tr', {}, el('td', { colSpan: 6, className: 'note', textContent: 'No jobs yet.' })))
+}
+
+$('new-job').onclick = () => openJob(null)
+$('job-days').replaceChildren(...DAYS.map((day, i) => el('label', {}, el('input', { type: 'checkbox', value: i }), day)))
+
+function fillActions (chosen) {
+  const script = scripts.find(s => s.name === $('job-script').value)
+  $('job-action').replaceChildren(...(script?.actions ?? []).map(a => el('option', { value: a, textContent: a, selected: a === chosen })))
+  const running = script?.running.map(r => r.id) ?? []
+  $('job-conns').replaceChildren(...running.map(id => el('label', {}, el('input', { type: 'checkbox', value: id, checked: editingJob?.conns.includes(id) }), connName(id))))
+  if (!running.length) $('job-conns').append(el('span', { className: 'note', textContent: 'The script runs on no connection yet.' }))
+}
+
+function showScheduleType () {
+  const type = $('job-type').value
+  $('job-every').hidden = type !== 'every'
+  $('job-daily').hidden = type !== 'daily'
+  $('job-once').hidden = type !== 'once'
+}
+
+$('job-type').onchange = showScheduleType
+$('job-script').onchange = () => fillActions()
+
+function openJob (job) {
+  editingJob = job
+  const withActions = scripts.filter(s => s.actions.length)
+  $('job-title').textContent = job ? `Edit ${job.name}` : 'New job'
+  $('job-name').value = job?.name ?? ''
+  $('job-script').replaceChildren(...withActions.map(s => el('option', { value: s.name, textContent: s.name, selected: s.name === job?.script })))
+  fillActions(job?.action)
+  const s = job?.schedule ?? { type: 'every', minutes: 30 }
+  $('job-type').value = s.type
+  $('job-every-unit').value = s.type === 'every' && s.minutes % 60 === 0 ? '60' : '1'
+  $('job-every-n').value = s.type === 'every' ? s.minutes / Number($('job-every-unit').value) : 30
+  $('job-times').value = s.type === 'daily' ? s.times.join(', ') : ''
+  for (const box of $('job-days').querySelectorAll('input')) box.checked = s.type === 'daily' && s.days.includes(Number(box.value))
+  $('job-at').value = s.type === 'once' ? brasilia(s.at).slice(0, 16) : ''
+  $('job-enabled').checked = job?.enabled ?? true
+  $('job-delete').hidden = !job
+  $('job-error').textContent = withActions.length ? '' : 'No script has actions yet: add one under Scripts first.'
+  showScheduleType()
+  releaseKeys()
+  $('job-dialog').showModal()
+}
+
+function readSchedule () {
+  const type = $('job-type').value
+  if (type === 'every') return { type, minutes: Math.round(Number($('job-every-n').value) * Number($('job-every-unit').value)) }
+  if (type === 'daily') return { type, times: $('job-times').value, days: [...$('job-days').querySelectorAll('input:checked')].map(box => Number(box.value)) }
+  const [date, time] = $('job-at').value.split('T')
+  if (!date || !time) return { type, at: 0 }
+  const [y, mo, d] = date.split('-').map(Number)
+  const [h, mi] = time.split(':').map(Number)
+  return { type, at: Date.UTC(y, mo - 1, d, h, mi) + 3 * 3600000 } // typed in Brasília time
+}
+
+$('job-form').onsubmit = e => {
+  e.preventDefault()
+  const job = { id: editingJob?.id, name: $('job-name').value, script: $('job-script').value, action: $('job-action').value, schedule: readSchedule(), conns: [...$('job-conns').querySelectorAll('input:checked')].map(box => box.value), enabled: $('job-enabled').checked }
+  act('saveJob', { job }).then(() => { $('job-dialog').close(); drawn.delete('jobs'); refreshJobs() }).catch(err => { $('job-error').textContent = err.message })
+}
+$('job-delete').onclick = () => act('deleteJob', { id: editingJob.id }).then(() => { $('job-dialog').close(); drawn.delete('jobs'); refreshJobs() }).catch(err => { $('job-error').textContent = err.message })
+
+// ----- settings -----
+
+// Shown in seconds, kept in milliseconds; the multiplier and the stop words as they are.
+const RECONNECT_FIELDS = [
+  ['firstDelay', 'First wait before reconnecting (s)', 1000],
+  ['maxDelay', 'Longest wait (s)', 1000],
+  ['multiplier', 'Each wait is the last one times', 1],
+  ['jitter', 'Plus up to this much at random (s)', 1000],
+  ['rateLimitDelay', 'Wait after Mojang\'s "too many logins" (s)', 1000],
+  ['stableAfter', 'In the game this long resets the wait (s)', 1000],
+  ['spawnTimeout', 'Give up joining after (s)', 1000],
+  ['quietLimit', 'Only keep-alives for this long means dropped (s)', 1000]
+]
+
+function reconnectForm (values, fallback, onSave, button) {
+  const error = el('div', { className: 'error', role: 'alert' })
+  const form = el('form', { className: 'stack' },
+    el('div', { className: 'settings-grid' }, ...RECONNECT_FIELDS.map(([key, label, scale]) => el('label', { className: 'field' }, label,
+      el('input', { type: 'number', name: key, min: 0, step: 'any', value: values[key] === undefined ? '' : values[key] / scale, placeholder: String(fallback[key] / scale), style: 'width:100%' })))),
+    el('label', { className: 'field' }, 'Stop reconnecting after a kick with any of these words, one per line',
+      el('textarea', { name: 'stopWords', rows: 4, value: values.stopWords?.join('\n') ?? '', placeholder: fallback.stopWords.join('\n') })),
+    el('div', { className: 'actions' }, el('button', { className: 'primary', textContent: button })),
+    error)
+  form.onsubmit = e => {
+    e.preventDefault()
+    const out = {}
+    for (const [key, , scale] of RECONNECT_FIELDS) out[key] = form.elements[key].value === '' ? null : Number(form.elements[key].value) * scale
+    out.stopWords = form.elements.stopWords.value.trim() === '' ? null : form.elements.stopWords.value
+    onSave(out).then(() => { error.textContent = 'Saved' }).catch(err => { error.textContent = err.message })
+  }
+  return form
+}
+
+async function refreshSettings () {
+  if (page !== 'settings') return
+  const s = await getJson('/api/settings')
+  if (!changed('settings', s)) return
+  const global = { ...s.defaults, ...s.reconnect }
+  const pick = el('select', { ariaLabel: 'Connection' }, el('option', { value: '', textContent: 'Pick a connection…' }), ...s.conns.map(c => el('option', { value: c.id, textContent: `${c.name} @ ${c.address.replace(/:25565$/, '')}${Object.keys(c.reconnect).length ? ' (changed)' : ''}` })))
+  const own = el('div')
+  pick.onchange = () => {
+    const conn = s.conns.find(c => c.id === pick.value)
+    own.replaceChildren(conn ? reconnectForm(conn.reconnect, global, values => act('setConnReconnect', { id: conn.id, values }).then(() => { drawn.delete('settings'); refreshSettings() }), 'Save for this connection') : '')
+  }
+  $('settings').replaceChildren(
+    el('div', { className: 'card stack' },
+      el('strong', { textContent: 'Reconnecting' }),
+      el('p', { className: 'note', textContent: 'For every connection. Empty boxes use the value shown in grey.' }),
+      reconnectForm(s.reconnect, s.defaults, values => act('setReconnect', { values }).then(() => { drawn.delete('settings'); refreshSettings() }), 'Save')),
+    el('div', { className: 'card stack' },
+      el('strong', { textContent: 'Reconnecting, for one connection' }),
+      el('p', { className: 'note', textContent: 'Empty boxes use the values above.' }),
+      pick, own),
+    el('div', { className: 'card stack' },
+      el('strong', { textContent: 'Data for mods and tools' }),
+      el('p', { className: 'note', textContent: s.dataToken
+        ? 'Scripts publish data with ctx.publish(name, data). Read it with GET /api/data/<name> and the header Authorization: Bearer <DATA_TOKEN>. /api/quests is the same as /api/data/quests.'
+        : 'Set DATA_TOKEN (32+ characters) on the host to let mods read what scripts publish.' }),
+      s.published.length ? el('ul', {}, ...s.published.map(p => el('li', {}, el('code', { textContent: `/api/data/${p.name}` }), ` · updated ${when(p.at)}`))) : el('p', { className: 'note', textContent: 'Nothing published yet.' })))
 }
 
 // ----- keyboard movement -----
@@ -784,7 +1108,7 @@ document.addEventListener('focusin', e => { if (typing(e.target)) releaseKeys() 
 // ----- data -----
 
 async function refresh () {
-  summary = await (await get('/api/summary')).json()
+  summary = await getJson('/api/summary')
   renderSummary()
 }
 
@@ -797,7 +1121,7 @@ async function refreshDetail (scrollChat) {
 
 $('add-account').onclick = () => run('addAccount').then(refresh)
 
-// ----- login and users -----
+// ----- login -----
 
 $('logout').onclick = () => post('/api/logout').then(() => location.replace('/login')).catch(err => showError(err.message))
 
@@ -811,68 +1135,29 @@ $('open-password').onclick = () => {
 $('password-form').onsubmit = e => {
   e.preventDefault()
   post('/api/password', { current: $('password-current').value, next: $('password-next').value })
-    .then(() => location.replace('/login')) // every session of this user ended
+    .then(() => location.replace('/login')) // every session ended
     .catch(err => { $('password-error').textContent = err.message })
 }
 
-let userToRemove = null
-const userAction = (name, body) => act(name, body).then(refreshUsers).catch(err => { $('users-error').textContent = err.message })
-
-async function refreshUsers () {
-  const list = await (await get('/api/users')).json()
-  $('users-list').replaceChildren(...list.map(user => {
-    const password = el('input', { type: 'password', placeholder: 'New password', ariaLabel: 'New password for ' + user.name, autocomplete: 'new-password', minLength: 12, maxLength: 200, className: 'grow' })
-    return el('div', { className: 'user-row' },
-      el('div', { className: 'row spread' },
-        el('strong', { textContent: user.name + (user.admin ? ' (admin)' : '') }),
-        el('label', {}, `${user.accounts} accounts, max `, el('input', { type: 'number', min: 0, max: 100, value: user.maxAccounts, ariaLabel: 'Max accounts for ' + user.name, onchange: e => userAction('setUserMax', { id: user.id, maxAccounts: e.target.valueAsNumber }) }))),
-      el('div', { className: 'row', style: 'margin-top:6px' },
-        password,
-        el('button', { textContent: 'Set password', onclick: () => userAction('setUserPassword', { id: user.id, password: password.value }) }),
-        user.id === me.id
-          ? null
-          : el('button', { className: 'danger', textContent: 'Remove', onclick: () => {
-            userToRemove = user
-            $('remove-user-title').textContent = `Remove ${user.name}?`
-            $('remove-user-dialog').showModal()
-          } })))
-  }))
-}
-
-$('open-users').onclick = () => {
-  releaseKeys()
-  $('users-error').textContent = ''
-  refreshUsers().then(() => $('users-dialog').showModal()).catch(err => showError(err.message))
-}
-
-$('new-user-form').onsubmit = e => {
-  e.preventDefault()
-  $('users-error').textContent = ''
-  act('createUser', { name: $('new-user-name').value, password: $('new-user-password').value, maxAccounts: $('new-user-max').valueAsNumber })
-    .then(() => { $('new-user-form').reset(); return refreshUsers() })
-    .catch(err => { $('users-error').textContent = err.message })
-}
-
-$('remove-user-confirm').onclick = () => {
-  $('remove-user-dialog').close()
-  userAction('removeUser', { id: userToRemove.id })
-}
-
-let me = {}
-get('/api/me').then(res => res.json()).then(user => {
-  me = user
-  $('who').textContent = user.ip ? `${user.name} · IP ${user.ip}` : user.name
-  $('open-users').hidden = !user.admin
+get('/api/me').then(res => res.json()).then(me => {
+  $('who').textContent = me.ip ? `${me.name} · IP ${me.ip}` : me.name
 }).catch(() => {})
 
+const quiet = promise => promise?.catch?.(() => {})
 const events = new EventSource('/events')
-events.onerror = () => refresh().catch(() => {}) // a 401 here sends an ended session to the login page
+events.onerror = () => quiet(refresh()) // a 401 here sends an ended session to the login page
 events.onmessage = e => {
   const ids = JSON.parse(e.data)
-  refresh()
-  refreshGroups()
-  if (currentId && (ids.includes(currentId) || ids.includes(''))) refreshDetail()
+  quiet(refresh())
+  quiet(refreshGroups())
+  if (page === 'scripts') quiet(refreshScripts())
+  if (page === 'jobs') quiet(refreshJobs())
+  if (currentId && (ids.includes(currentId) || ids.includes(''))) quiet(refreshDetail())
 }
+// Proxies can drop the event stream without an error, which froze the page on "online" for hours.
+const refreshAll = () => { quiet(refresh()); quiet(refreshPage()); if (currentId) quiet(refreshDetail()) }
+setInterval(refreshAll, 30000)
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll() })
 setInterval(() => {
   for (const node of document.querySelectorAll('.retry')) {
     node.textContent = `in ${Math.max(0, Math.ceil((node.dataset_retry - Date.now()) / 1000))}s`

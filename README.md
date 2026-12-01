@@ -1,6 +1,6 @@
 # AFK Client
 
-Keeps Minecraft Java accounts online without running the game, controlled from a website. Several people log in, each with their own accounts, buttons and settings. Connects as Minecraft 1.21.11, so the server must accept that version.
+Keeps Minecraft Java accounts online without running the game, controlled from a website with one login. Everything about a particular server (guild tracking, lobbies, captchas, rewards buttons, Discord alerts) is a **script** you can read and change on the page, so it works on any server. Connects as Minecraft 1.21.11, so the server must accept that version.
 
 The version that runs on one Windows PC with no login is on the `local-windows` branch.
 
@@ -12,13 +12,21 @@ The app reads these environment variables:
 |---|---|
 | `TOKEN_KEY` | Random secret that encrypts the saved Microsoft logins. Changing it makes every account sign in again. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` |
 | `PUBLIC_HOSTS` | The site's address, comma separated, without `https://`. For example `afkparmegio.squareweb.app,afk.parmegio.com` |
-| `OFFLINE_WEBHOOK` | Optional Discord webhook. At startup it fills "Aviso de queda" on every server that never had it set, so nobody has to paste it; a field cleared on the page stays off. Kept out of the code because the repo is public. |
-| `QUESTS_TOKEN` | Optional, 32+ characters. Turns on `GET /api/quests` (header `Authorization: Bearer <token>`): the freshest /guild quests a bot read, for the CobbleUtils quest box. Unset, the endpoint answers 401. |
-| `ADMIN_USER` | Name of the first user, created on the first start |
-| `ADMIN_PASSWORD` | That user's password, at least 12 characters. Kept set, it is also the way back in: `ADMIN_USER` + `ADMIN_PASSWORD` always log into that admin account, even after its password was changed on the page (the saved password keeps working too). Remove it to turn that off |
-| `ALLOWED_SERVERS` | Optional. Servers people can connect to, comma separated, exact or like `*.example.com`. Defaults to `cobblestone.gg,*.cobblestone.gg,minehut.gg,*.minehut.gg` |
+| `ADMIN_USER` | The login's name, used on the first start |
+| `ADMIN_PASSWORD` | Its password, at least 12 characters. Kept set, it is also the way back in: it always logs in, even after the password was changed on the page. Remove it to turn that off |
+| `DATA_TOKEN` | Optional, 32+ characters. Lets mods and tools read what scripts publish (see *Data for mods*). `QUESTS_TOKEN`, its old name, still works |
+| `OFFLINE_WEBHOOK` | Optional. Only read when moving from the multi-user version: becomes the offline alert's webhook |
 
 Settings are in `squarecloud.app`. Data is stored in the `data` folder.
+
+### Moving from the multi-user version
+
+The first start of this version moves the old data over by itself:
+
+- Every user's accounts and saved logins go to the one login, nobody signs in again. A Minecraft account two users had is kept once. The admin's username and password become the login.
+- Group buttons become one script per server (`buttons-<server>`), with each button as an action.
+- Guild settings, the lobby command, the scoreboard address check and the offline alert become those scripts' settings, per connection. "Ranking a cada 3h" becomes a job.
+- The old files are renamed, not deleted: `data/users.json.migrated` and `data/users.migrated/`.
 
 ## Run it on your computer
 
@@ -31,59 +39,106 @@ TOKEN_KEY=any-value-with-at-least-32-characters ADMIN_USER=admin ADMIN_PASSWORD=
 
 Then open http://127.0.0.1:25599.
 
-## Users
+## The pages
 
-The admin opens **Users** to create people, set how many accounts each can add, reset passwords and remove users. Removing a user deletes their saved logins. A Minecraft account can only belong to one user.
+- **Accounts:** sign in with Microsoft, then add servers to each account. They reconnect by themselves, and stop if the account logs in elsewhere or is banned. **Launch** opens one connection: chat (click a message's links and commands like in the game), scoreboard, server menus, inventory (move items to and from an open container), maps, WASD movement, and the buttons of the scripts running there.
+- **Group:** every connected account's scoreboard, grouped by server, with a command box and the scripts' buttons, which run on every account there.
+- **Scripts:** write, edit and delete scripts, pick where each runs, and set its settings, for all its connections or one.
+- **Jobs:** run a script's action on a schedule.
+- **Settings:** reconnect timing, for all connections or one, and what scripts have published.
 
-## What it does
+An account shows **Held** while a script keeps it out of the way, for example in a captcha or a lobby. Jobs and group commands wait for it.
 
-- **Accounts:** sign in with Microsoft, then add servers to each account. They reconnect by themselves, and stop if the account logs in elsewhere or is banned.
-- **Launch:** chat, scoreboard, server menus, inventory, maps and WASD movement for one account. Maps in item frames are joined into one picture as they hang on the wall, so you can read a map captcha and answer it in chat.
-- **Group:** every connected account's scoreboard, grouped by server, with a command box and buttons that run on all of them.
-- **Lobby handling**, in a server's `⋮` menu:
-  - **Must show address on scoreboard** reconnects an account if the server's address has been missing from the scoreboard for a minute.
-  - **Command in the Minehut lobby** is sent while the scoreboard title is `MINEHUT`, for example `/join myserver`.
+## The scripts that come with it
 
-## Group buttons
+Each is copied into `data/scripts` once; after that the copy there is yours to edit, and a deleted one stays deleted.
 
-Buttons belong to a user and a server. A button is a list of steps, one per line:
+| Script | What it does | Runs on at first |
+|---|---|---|
+| `offline-alert` | Posts "caiu" to a Discord webhook when an account has been out (or held) for a few minutes, and "voltou" when it is back. Disconnecting with the button posts nothing | every connection |
+| `captcha` | Holds the account in a captcha world (Minehut's `minecraft:captcha`): answer it in Launch's chat | every connection |
+| `map-wall` | Joins framed maps into one picture in Launch, to read a map captcha | every connection |
+| `minehut-lobby` | Holds the account while the scoreboard title is MINEHUT and sends a command to get back, e.g. `/join myserver` | every connection |
+| `where` | Shows where the account really is, from an address on the scoreboard | every connection |
+| `address-check` | Reconnects when the server's address has been missing from the scoreboard for a minute. Only for servers that show their address | nowhere |
+| `guild` | Cobblestone's guild: the hour's quests on Discord, edited with who did them, quest and guild rankings, and the quests for the CobbleUtils mod | nowhere |
 
-| Step | What it does |
+To get the guild ranking every 3 hours, add a job: script `guild`, action `Guild ranking`, every day at `00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00, 21:00`.
+
+## Writing a script
+
+A script is JavaScript that sets `module.exports`. Everything is optional:
+
+```js
+module.exports = {
+  description: 'Claims the daily reward',
+  settings: {
+    command: { label: 'Command', default: '/daily' },          // type: text (default), textarea, number, checkbox
+    webhook: { label: 'Discord webhook', help: 'Empty: no post' }
+  },
+  defaultTargets: { all: true },        // where it runs when first saved; { addresses: ['play.x.net:25565'] }, { conns: [...] }
+  onLoad (ctx) {},                      // while it is on a connection, online or not
+  onJoin (ctx) {                        // each time the bot is in the game
+    ctx.on('message', message => {
+      if (ctx.plain(message.toString()).includes('reward is ready')) ctx.say(ctx.settings.command)
+    })
+  },
+  actions: {                            // buttons on the page, and what jobs run; the result is shown
+    'Claim now': async ctx => {
+      ctx.say(ctx.settings.command)
+      const menu = await ctx.waitForMenu()
+      return menu ? `Opened ${menu.title}` : 'No menu opened'
+    }
+  }
+}
+```
+
+Whatever `ctx.on`, `ctx.onPacket`, `ctx.every` and `ctx.after` start is stopped for you when the bot leaves (or, from `onLoad`, when the script stops). A script that throws is logged in the account's chat as `[script] error: ...` and on the Scripts page; nothing else stops. Saving runs it again on its connections; a script that does not compile is refused and the old one keeps running. Scripts run inside the app with full access: only paste code you understand.
+
+### ctx
+
+| | |
 |---|---|
-| `/command` or a message | Sends it |
-| `click 2 chest_minecart` | Clicks slot 2 if it holds that item, otherwise stops |
-| `click all diamond` | Clicks each slot holding that item, once |
-| `close` | Closes the menu |
+| `ctx.bot` | The [mineflayer](https://github.com/PrismarineJS/mineflayer) bot, or null when offline |
+| `ctx.account`, `ctx.server` | `{ id, name, uuid }` and `{ host, port, address }` |
+| `ctx.status`, `ctx.message`, `ctx.online`, `ctx.ready`, `ctx.wanted` | Connection state. `ready`: online and held by no script. `wanted`: false after Disconnect |
+| `ctx.world`, `ctx.holds` | The world's name (`minecraft:captcha`) and `{ script: reason }` of what holds it |
+| `ctx.settings` | This connection's values: its own, else the script's, else the defaults |
+| `ctx.store`, `ctx.save()` | An object kept across restarts, per script and connection; call `save()` after changing it |
+| `ctx.say(text)` | Chat or a `/command` |
+| `ctx.log(text)` | A `[script]` line in the account's chat |
+| `ctx.sidebar()` | `{ title, lines: [{ text, number }] }` or null |
+| `ctx.plain(text)` | Lowercase, with small caps (ᴘʟᴀʏ) as plain letters |
+| `ctx.text(component)` | A chat component as text |
+| `ctx.readMenu()` | The open menu: `{ title, size, slots: [{ slot, id, name, count, lore, lines, profile }] }` or null |
+| `ctx.waitForMenu(test, { timeout, settle, gaveUp })` | Waits for the menu's slots to stop changing, returns the first truthy `test(menu)`, null after the timeout |
+| `ctx.waitForChat(regexOrText, { timeout })` | The first matching chat line, null after the timeout |
+| `ctx.click(slot, 'left' \| 'right' \| 'shift')`, `ctx.closeMenu()` | |
+| `ctx.steps(text)` | Runs steps like the old buttons: a command per line, `click 2 chest_minecart`, `click all diamond`, `close`; `{purse}` in a command is that scoreboard number, and the command repeats until it is 0 |
+| `ctx.exclusive(async () => ...)` | One menu task at a time per account |
+| `ctx.hold(reason)` / `ctx.hold(null)` | Keeps the account out of the way of jobs and group commands |
+| `ctx.reconnect(reason)` | Drops and reconnects after the usual wait |
+| `ctx.label(text)` | Shown next to the status |
+| `ctx.panel(key, { title, lines })` | A card in Launch; `{ title, wall }` shows maps (see `map-wall`) |
+| `ctx.webhook(url, payload, { png, filename, messageId })` | Posts to Discord, or edits `messageId`; resolves with the message id |
+| `ctx.publish(name, data)` | Data for mods: `GET /api/data/<name>` |
+| `ctx.maps()`, `ctx.frames()` | Map pictures by id, and item frames by entity id |
+| `ctx.on(event, fn)`, `ctx.onPacket(name, fn)` | A bot event (`'status'` is the connection's), or a raw packet |
+| `ctx.every(ms, fn)`, `ctx.after(ms, fn)`, `ctx.wait(ms)` | Timers; the first two return a function that cancels them |
 
-Hover over a slot in Launch to see its number and item name.
+`require` loads the app's packages (`@napi-rs/canvas`, `path`, ...), and `APP_DIR` is the app's folder.
 
-`{shards}` in a command is replaced by the first number after that word on the scoreboard, and `{purse.2}` by the second. A command with one of these repeats every 6 seconds until the number reaches 0, sending one displayed step below the number shown, because scoreboards round. So this sends a whole balance:
+## Jobs
 
-```
-/pay {money} MainAccount
-```
+A job runs one action of a script on every connection the script runs on, or on the ones picked: every N minutes or hours, every day at set times (on some weekdays only, if you like), or once. Times are Brasília's. When a job is due and a connection is offline, reconnecting or held, it runs there once when the connection is ready again; several missed runs make one.
 
-An account whose name appears in a command skips that button, so it never pays itself.
+## Reconnecting
 
-**Run All** runs every button in order, moving on if one fails. Drag buttons to change the order, or use Ctrl+arrow keys.
+Settings → Reconnecting sets the first wait, the longest, how fast the wait grows, the random spread, the wait after Mojang's "too many logins", how long in the game resets the wait, how long joining may take, how long the server may send only keep-alives before the connection counts as dropped (a server stuck in a limbo keeps the socket open), and the kick words that stop reconnecting. Any connection can have its own.
 
-## Guild (Cobblestone)
+## Data for mods
 
-In a connection's ⋮ menu, under **Guilda**, each with its own Discord webhook:
-
-- **Aviso de queda** (per server per account): a webhook that gets "🔴 <account> caiu de <server> há 3 min — <reason>" once the account has been out for 3 minutes straight (disconnected, reconnecting, on a captcha or in the Minehut lobby), then "🟢 voltou (fora por X min)" when it is back. Disconnecting with the button posts nothing. Empty turns it off.
-- **Rastrear Guilda** reads /guild and /guild quests when the account gets in the game and every 30 minutes, with the webhook and the role to ping:
-  - when the hour's quests reset ("New guild quests have become available!" in chat, else 15s after the QUEST INFO countdown ends) it posts the new quests as one message pinging the role, once per hour even across restarts;
-  - that message is then edited, never reposted: after a "Guild quest complete" chat line it reads /guild again (3s later, retried at 10s and 30s), and the quest gets ✅ and the member whose quest count went up;
-  - a **quest ranking** (podium by Quests Completed, "+N" since the last one, crops and last 24h) when all the hour's quests are done, or at the reset if anyone did one since the last ranking. One message, edited each time, in the ranking webhook's channel (the quests one while no ranking webhook is set).
-- **Ranking a cada 3h** (/stats Completion of every member) is also one message, edited every 3 hours, in the ranking webhook's channel. Delete one on Discord and the next update posts a new one.
-- **Ranking a cada 3h** reads /stats of every member 6-8s apart and posts the podium at 00, 03 ... 21h Brasília time, or on arrival later in that slot. **Rodar ranking agora** runs it at once.
-
-Progress and failures show in the account's chat as `[guild]` lines. Fonts for the pictures are in `fonts/` (Inter, SIL Open Font License).
-
-## Captcha
-
-An account in Minehut's captcha world shows **Offline - Captcha**. It is connected, so open Launch, read the map and answer in chat. Group commands, lobby commands and the scoreboard address check leave it alone until it is through.
+`ctx.publish(name, data)` makes `data` readable at `GET /api/data/<name>` with the header `Authorization: Bearer <DATA_TOKEN>` (or `X-Data-Token`). The guild script publishes `quests`; `GET /api/quests` is the same thing at the address the CobbleUtils mod already uses.
 
 ## When a connection drops
 

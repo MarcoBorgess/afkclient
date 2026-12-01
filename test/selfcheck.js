@@ -9,16 +9,20 @@ const path = require('path')
 const mc = require('minecraft-protocol')
 const nbt = require('prismarine-nbt')
 const { computeChatChecksum } = require('minecraft-protocol/src/datatypes/checksums')
-const { Manager, VERSION, belowShown, blocksReconnect, fillAmounts, parseSteps, serverName, showsAddress, chatLine, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText } = require('../src/bots')
-const { isAllowedRequest, startServer, questsRefusal } = require('../src/server')
+const { Manager, VERSION, RECONNECT, belowShown, blocksReconnect, cleanReconnect, isRateLimited, fillAmounts, parseSteps, chatClicks, chatLine, plainCaps, toSignedByte, windowChecksum, isNetworkError, nextDelay, parseAddress, toText } = require('../src/bots')
+const { isAllowedRequest, startServer, dataRefusal } = require('../src/server')
 const { createTokenStore } = require('../src/tokenCache')
-const { Users } = require('../src/users')
-const guild = require('../src/guild')
-const { offlineStep, offlineMessage, DOWN_AFTER } = require('../src/offline')
+const { Scripts, compile } = require('../src/scripts')
+const { Jobs, cleanSchedule, lastDue, nextDue } = require('../src/jobs')
+const { Owner } = require('../src/owner')
+const { migrate, buttonsScript } = require('../src/migrate')
+const { postWebhook } = require('../src/webhook')
 
 const PORT = 25598
 const WEB_PORT = 25597
 const TOKEN_KEY = 'a-test-key-with-at-least-32-characters'
+const SHIPPED = path.join(__dirname, '..', 'scripts')
+const shipped = name => compile(name, fs.readFileSync(path.join(SHIPPED, name + '.js'), 'utf8'))
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function until (what, test, ms = 15000) {
   const end = Date.now() + ms
@@ -27,6 +31,14 @@ async function until (what, test, ms = 15000) {
     await wait(50)
   }
   throw new Error('Timed out waiting for: ' + what)
+}
+const noTokens = { factory: () => { throw new Error('unused') }, remove: async () => {} }
+
+function app (dataDir, options = {}) {
+  const manager = new Manager({ dataDir, tokens: noTokens, ...options })
+  const scripts = new Scripts(manager, { dir: path.join(dataDir, 'scripts'), shippedDir: SHIPPED, publishedFile: path.join(dataDir, 'published.json') })
+  scripts.load()
+  return { manager, scripts, jobs: new Jobs(manager, scripts) }
 }
 
 function checksumOrder () {
@@ -55,6 +67,16 @@ function signedCommandChecksum () {
 }
 
 function rules () {
+  const ChatMessage = require('prismarine-chat')(VERSION)
+  const clicky = ChatMessage.fromNotch(JSON.stringify({ text: 'Duel from Bob ', extra: [
+    { text: '[ACCEPT]', click_event: { action: 'run_command', command: '/duel accept Bob' } }, // 1.21.5+ shape
+    { text: ' or ' },
+    { text: '[SITE]', clickEvent: { action: 'open_url', value: 'https://example.com' } }, // older shape
+    { text: '[X]', click_event: { action: 'change_page', page: 2 } }] })) // not something chat can do
+  assert.deepEqual(chatClicks(clicky), [
+    { label: '[ACCEPT]', action: 'run_command', value: '/duel accept Bob' },
+    { label: '[SITE]', action: 'open_url', value: 'https://example.com' }])
+  assert.deepEqual(chatClicks(ChatMessage.fromNotch('"plain"')), [])
   const says = (text, unsigned) => ({ toString: () => text, unsigned: unsigned && { toString: () => unsigned } })
   assert.equal(chatLine(says('hi', '[VIP] Bob » hi'), 'Bob'), '[VIP] Bob » hi', 'full line wins')
   assert.equal(chatLine(says('hi'), 'Bob'), 'Bob: hi', 'name added when missing')
@@ -62,10 +84,20 @@ function rules () {
   assert.equal(chatLine(says('Server restarting'), null), 'Server restarting', 'system line')
   assert.equal(nextDelay(5000), 10000)
   assert.equal(nextDelay(300000), 300000)
+  assert.equal(nextDelay(5000, { multiplier: 3, maxDelay: 12000 }), 12000, 'its own multiplier and cap')
   assert(blocksReconnect('You logged in from another location'))
   assert(blocksReconnect('{"translate":"multiplayer.disconnect.duplicate_login"}'))
   assert(blocksReconnect('ʏᴏᴜ ᴀʀᴇ ʙᴀɴɴᴇᴅ'), 'small caps text')
   assert(!blocksReconnect('Server restarting'))
+  assert(isRateLimited('429  {"path":"/authentication/login_with_xbox"}'))
+  assert(isRateLimited('Failed to verify username! Status code: 429'))
+  assert(!isRateLimited('401 Unauthorized '))
+  assert(blocksReconnect('Whitelist only', ['whitelist']), 'own stop words')
+  assert.deepEqual(cleanReconnect({ firstDelay: '2000', maxDelay: null, stopWords: 'Banned\n kicked , ' }), { firstDelay: 2000, stopWords: ['banned', 'kicked'] })
+  assert.throws(() => cleanReconnect({ firstDelay: 5 }), /between/)
+  assert.throws(() => cleanReconnect({ multiplier: 'x' }), /between/)
+  assert.throws(() => cleanReconnect({ __proto__: 1, nope: 1 }), /Unknown/)
+  assert.equal(RECONNECT.quietLimit, 60000)
   assert(isNetworkError({ code: 'ECONNREFUSED' }))
   assert(isNetworkError({ cause: { code: 'ENOTFOUND' } }))
   assert(!isNetworkError(new Error('Forbidden')))
@@ -74,7 +106,7 @@ function rules () {
   for (const bad of ['', 'a b', 'a:99999', 'a:b', 'http://a']) assert.throws(() => parseAddress(bad), bad)
 }
 
-function groupRules () {
+function stepRules () {
   const sidebar = { title: 'FARMING', lines: ['┃ ᴘᴜʀꜱᴇ 50.00k · 637', '┃ ꜱʜᴀʀᴅꜱ 401 (04:45)', '┃ ᴄᴏʙʙʟᴇ ⓒ11', '┃ ᴛᴏᴋᴇɴꜱ 0', 'play.cobblestone.gg'].map(text => ({ text, number: '' })) }
   const fill = text => fillAmounts(text, sidebar).command
   assert.equal(fill('/paygems {purse.2} p'), '/paygems 637 p')
@@ -89,57 +121,50 @@ function groupRules () {
     const [, digits, suffix] = /([\d.,]+)([a-z]*)/.exec(shown)
     assert.equal(belowShown([shown, digits, suffix]), sent)
   }
-  const board = (title, ...lines) => ({ title, lines: lines.map(text => ({ text, number: '' })) })
-  assert.equal(serverName(sidebar), 'Cobble', 'the real Cobblestone board')
-  assert.equal(serverName(board('MINEHUT', 'Type /link to', 'link your account.', 'Players: 5448')), 'Minehut')
-  assert.equal(serverName(board('ᴍɪɴᴇʜᴜᴛ')), 'Minehut', 'small caps')
-  assert.equal(serverName(board('Hi', 'ᴘʟᴀʏ.ᴇxᴀᴍᴘʟᴇ.ɴᴇᴛ')), 'Example', 'small caps address')
-  assert.equal(serverName(board('Hi', 'techmines.minehut.gg')), 'Techmines', 'a server on a hosting domain')
-  assert.equal(serverName(board('Hi', 'play.minehut.gg')), 'Minehut', 'the host itself')
-  assert.equal(serverName(board('Hi', 'discord.gg', 'mc.foo.com')), 'Foo')
-  assert.equal(serverName(board('Hi', 'mc.foo.com', 'discord.gg')), 'Foo', 'a link is not the server')
-  assert.equal(serverName(board('SKYWARS', 'Level 1.5x', 'Money 7.90k')), 'SKYWARS', 'numbers are not addresses')
-  assert.equal(serverName(null), '')
-  assert(showsAddress(sidebar, 'play.cobblestone.gg'))
-  assert(!showsAddress(sidebar, 'lobby.minehut.gg'))
-  assert(!showsAddress(null, 'play.cobblestone.gg'))
   assert.deepEqual(parseSteps('/rewards\n\nclick 2 minecraft:chest_minecart\nclick all diamond\nclose').map(s => s.type), ['send', 'click', 'clickAll', 'close'])
   assert.throws(() => parseSteps('click diamond'), /click <slot>/)
   assert.throws(() => parseSteps('  \n'), /Nothing to run/)
+
+  // The shipped scripts' rules, with the same real scoreboards as before.
+  const where = shipped('where')
+  const board = (title, ...lines) => ({ title, lines: lines.map(text => ({ text, number: '' })) })
+  const name = sb => where.serverName(sb, where.options({ nicknames: 'cobblestone=Cobble', hosting: 'minehut, aternos, minefort', lobby: 'minehut' }), plainCaps)
+  assert.equal(name(sidebar), 'Cobble', 'the real Cobblestone board')
+  assert.equal(name(board('MINEHUT', 'Type /link to', 'link your account.', 'Players: 5448')), 'Minehut')
+  assert.equal(name(board('ᴍɪɴᴇʜᴜᴛ')), 'Minehut', 'small caps')
+  assert.equal(name(board('Hi', 'ᴘʟᴀʏ.ᴇxᴀᴍᴘʟᴇ.ɴᴇᴛ')), 'Example', 'small caps address')
+  assert.equal(name(board('Hi', 'techmines.minehut.gg')), 'Techmines', 'a server on a hosting domain')
+  assert.equal(name(board('Hi', 'play.minehut.gg')), 'Minehut', 'the host itself')
+  assert.equal(name(board('Hi', 'discord.gg', 'mc.foo.com')), 'Foo')
+  assert.equal(name(board('Hi', 'mc.foo.com', 'discord.gg')), 'Foo', 'a link is not the server')
+  assert.equal(name(board('SKYWARS', 'Level 1.5x', 'Money 7.90k')), 'SKYWARS', 'numbers are not addresses')
+  assert.equal(name(null), '')
+  const { showsAddress } = shipped('address-check')
+  assert(showsAddress(sidebar, 'play.cobblestone.gg', plainCaps))
+  assert(!showsAddress(sidebar, 'lobby.minehut.gg', plainCaps))
+  assert(!showsAddress(null, 'play.cobblestone.gg', plainCaps))
 }
 
-// The "caiu" alert: 3 minutes out in a row, once, then "voltou"; stopping with the button never posts.
+// The "caiu" alert: out for the set minutes in a row, once, then "voltou"; stopping with the button never posts.
 function offlineChecks () {
+  const { offlineStep, offlineMessage } = shipped('offline-alert')
+  const DOWN = 3 * 60000
   let state = {}
-  const step = (wanted, up, at) => { const r = offlineStep(state, { wanted, up }, at); state = r.state; return r.post }
+  const step = (wanted, up, at) => { const r = offlineStep(state, { wanted, up }, at, DOWN); state = r.state; return r.post }
   assert.equal(step(true, true, 0), null, 'online')
   assert.equal(step(true, false, 1000), null, 'just dropped')
-  assert.equal(step(true, false, 1000 + DOWN_AFTER - 1), null, 'not 3 minutes yet')
-  assert.deepEqual(step(true, false, 1000 + DOWN_AFTER), { kind: 'down' }, '3 minutes out')
-  assert.equal(step(true, false, 1000 + DOWN_AFTER + 60000), null, 'posted once')
+  assert.equal(step(true, false, 1000 + DOWN - 1), null, 'not 3 minutes yet')
+  assert.deepEqual(step(true, false, 1000 + DOWN), { kind: 'down' }, '3 minutes out')
+  assert.equal(step(true, false, 1000 + DOWN + 60000), null, 'posted once')
   assert.deepEqual(step(true, true, 1000 + 12 * 60000), { kind: 'back', downFor: 12 * 60000 }, 'back online')
   assert.equal(step(true, true, 13 * 60000), null, 'nothing while up')
   assert.equal(step(true, false, 14 * 60000), null)
   assert.equal(step(true, true, 15 * 60000), null, 'a 1-minute blip posts nothing')
   step(true, false, 16 * 60000)
-  assert.equal(step(false, false, 16 * 60000 + DOWN_AFTER), null, 'disconnected with the button')
-  assert.equal(step(true, false, 16 * 60000 + DOWN_AFTER + 1000), null, 'the 3 minutes start again after the button')
-  assert.match(offlineMessage({ kind: 'down' }, 'parmegio', 'cobblestone.minehut.gg', 'Kicked: Server restarting').content, /parmegio.*cobblestone\.minehut\.gg.*Server restarting/)
-  assert.match(offlineMessage({ kind: 'back', downFor: 12 * 60000 }, 'parmegio', 'cobblestone.minehut.gg').content, /voltou.*12 min/)
-  assert.equal(guild.guildSettings({}, { offlineWebhook: ' https://discord.com/api/webhooks/1/abc ' }).offlineWebhook, 'https://discord.com/api/webhooks/1/abc')
-  assert.throws(() => guild.guildSettings({}, { offlineWebhook: 'https://evil.com/x' }), /Aviso de queda/)
-
-  // OFFLINE_WEBHOOK fills the servers that never had the field, and leaves a cleared one alone.
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'afkclient-offline-'))
-  const hook = 'https://discord.com/api/webhooks/1/default'
-  const servers = [{ id: 'a', host: 'x.gg' }, { id: 'b', host: 'x.gg', guild: { offlineWebhook: '' } }, { id: 'c', host: 'x.gg', guild: { track: true } }]
-  fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ accounts: [{ name: 'n', uuid: 'u', servers }] }))
-  const manager = new Manager({ dataDir, tokens: {}, defaultOfflineWebhook: hook })
-  manager.shutdown()
-  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8')).accounts[0].servers
-  assert.deepEqual(saved.map(s => s.guild?.offlineWebhook), [hook, '', hook], 'default only where never set, and saved')
-  assert.equal(saved[2].guild.track, true, 'other guild settings kept')
-  fs.rmSync(dataDir, { recursive: true, force: true })
+  assert.equal(step(false, false, 16 * 60000 + DOWN), null, 'disconnected with the button')
+  assert.equal(step(true, false, 16 * 60000 + DOWN + 1000), null, 'the minutes start again after the button')
+  assert.match(offlineMessage({ kind: 'down' }, 'parmegio', 'cobblestone.minehut.gg', 'Kicked: Server restarting', DOWN).content, /parmegio.*cobblestone\.minehut\.gg há 3 min.*Server restarting/)
+  assert.match(offlineMessage({ kind: 'back', downFor: 12 * 60000 }, 'parmegio', 'cobblestone.minehut.gg', '', DOWN).content, /voltou.*12 min/)
 }
 
 function requestChecks () {
@@ -148,12 +173,13 @@ function requestChecks () {
   const json = 'application/json'
   const origin = 'https://afk.example.com'
   const secret = 'q'.repeat(40)
-  assert.equal(questsRefusal({ authorization: `Bearer ${secret}` }, secret), null, 'quests token')
-  assert.equal(questsRefusal({ 'x-quests-token': secret }, `${secret}
-`), null, 'token header, env value with a newline')
-  assert.equal(questsRefusal({ authorization: `Bearer ${secret}x` }, secret), 'Wrong token')
-  assert.equal(questsRefusal({}, secret), 'No token reached the server')
-  assert.match(questsRefusal({ authorization: 'Bearer short' }, 'short'), /not set/, 'a short QUESTS_TOKEN disables /api/quests')
+  assert.equal(dataRefusal({ authorization: `Bearer ${secret}` }, secret), null, 'data token')
+  assert.equal(dataRefusal({ 'x-quests-token': secret }, `${secret}\n`), null, 'the old header, env value with a newline')
+  assert.equal(dataRefusal({ 'x-data-token': secret }, secret), null)
+  assert.equal(dataRefusal({ authorization: `Bearer ${secret}x` }, secret), 'Wrong token')
+  assert.equal(dataRefusal({}, secret), 'No token reached the server')
+  assert.match(dataRefusal({ authorization: 'Bearer short' }, 'short'), /not set/, 'a short token turns the data API off')
+  assert.match(dataRefusal({ authorization: 'Bearer x' }, undefined), /not set/)
   assert(isAllowedRequest(req('GET', {}), hosts))
   assert(isAllowedRequest(req('POST', { origin, 'content-type': json }), hosts))
   assert(!isAllowedRequest(req('POST', { origin: 'https://evil.com', 'content-type': json }), hosts), 'other website')
@@ -161,6 +187,36 @@ function requestChecks () {
   assert(!isAllowedRequest(req('POST', { origin: 'http://afk.example.com', 'content-type': json }), hosts), 'plain http')
   assert(!isAllowedRequest(req('POST', { 'content-type': json }), hosts), 'no origin')
   assert(!isAllowedRequest(req('POST', { origin, 'content-type': 'text/plain' }), hosts), 'form post')
+}
+
+function jobRules () {
+  const M = 60000
+  const every = cleanSchedule({ type: 'every', minutes: '30' })
+  assert.equal(lastDue(every, 1000 + 29 * M, 1000), null, 'not yet')
+  assert.equal(lastDue(every, 1000 + 61 * M, 1000), 1000 + 60 * M, 'two missed runs make one, the newest')
+  assert.equal(nextDue(every, 1000 + 61 * M, 1000 + 60 * M), 1000 + 90 * M)
+  // Brasília is UTC-3: 08:00 there is 11:00 UTC.
+  const daily = cleanSchedule({ type: 'daily', times: '20:30, 08:00', days: [] })
+  assert.deepEqual(daily.times, ['08:00', '20:30'])
+  const utc = (d, h, m = 0) => Date.UTC(2026, 10, d, h, m)
+  assert.equal(lastDue(daily, utc(16, 12), utc(16, 0)), utc(16, 11), '08:00 today')
+  assert.equal(lastDue(daily, utc(16, 10, 59), utc(16, 0)), null, '07:59, and yesterday 20:30 was before since')
+  assert.equal(lastDue(daily, utc(17, 2), utc(16, 12)), utc(16, 23, 30), '20:30 Brasília is 23:30 UTC')
+  assert.equal(lastDue(daily, utc(20, 2), utc(16, 12)), utc(19, 23, 30), 'days missed: only the newest')
+  assert.equal(nextDue(daily, utc(16, 12), utc(16, 11)), utc(16, 23, 30))
+  const weekday = new Date(utc(18, 0)).getUTCDay()
+  const oneDay = cleanSchedule({ type: 'daily', times: ['08:00'], days: [weekday] })
+  assert.equal(nextDue(oneDay, utc(16, 12), 0), utc(18, 11), 'only on its weekday')
+  assert.equal(lastDue(oneDay, utc(17, 12), utc(16, 0)), null, 'not on other days')
+  assert.equal(lastDue(cleanSchedule({ type: 'daily', times: ['00:00'] }), utc(16, 3, 1), utc(16, 0)), utc(16, 3), 'midnight Brasília')
+  assert.deepEqual(cleanSchedule({ type: 'daily', times: ['08:00'], days: [0, 1, 2, 3, 4, 5, 6] }).days, [], 'all days: every day')
+  const once = cleanSchedule({ type: 'once', at: 5000 })
+  assert.equal(lastDue(once, 6000, 0), 5000)
+  assert.equal(lastDue(once, 6000, 5000), null, 'once only')
+  assert.equal(nextDue(once, 6000, 0), null)
+  for (const bad of [{ type: 'every', minutes: 0 }, { type: 'every', minutes: 1.5 }, { type: 'daily', times: '25:00' }, { type: 'daily', times: '' }, { type: 'daily', times: '08:00', days: [7] }, { type: 'once', at: 0 }, { type: 'cron' }, null]) {
+    assert.throws(() => cleanSchedule(bad), JSON.stringify(bad))
+  }
 }
 
 async function tokens (dir) {
@@ -178,24 +234,109 @@ async function tokens (dir) {
   assert.equal(fs.readdirSync(dir).length, 0)
 }
 
-async function multiUser (dataDir) {
-  const options = { dataDir, tokenKey: TOKEN_KEY, adminName: 'Boss', adminPassword: 'boss-password', allowedServers: ['*.example.com', 'exact.test'] }
-  assert.throws(() => new Users({ dataDir, tokenKey: TOKEN_KEY }), /ADMIN_USER/, 'first start needs an admin')
-  const uuids = ['uuid-1', 'uuid-2', 'uuid-3', 'uuid-1']
+async function webhookEdits () {
+  const http = require('http')
+  const seen = []
+  const discord = http.createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`)
+    req.resume()
+    req.on('end', () => {
+      if (req.url.endsWith('/gone')) return res.writeHead(404).end()
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id: req.method === 'POST' ? 'new1' : 'kept' }))
+    })
+  })
+  await new Promise(resolve => discord.listen(25596, '127.0.0.1', resolve))
+  const url = 'http://127.0.0.1:25596/api/webhooks/1/abc'
+  try {
+    assert.equal(await postWebhook(url, null, null, { content: 'x' }), 'new1')
+    assert.equal(await postWebhook(url, Buffer.from('png'), 'a.png', {}, 'm9'), 'kept')
+    assert.equal(await postWebhook(url, null, null, { content: 'x' }, 'gone'), 'new1', 'deleted on Discord: posted again')
+    // What ctx.webhook calls: with no test hook, the real poster (a shadowed name once made it undefined).
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'afkclient-hook-'))
+    const real = new Manager({ dataDir, tokens: {} })
+    real.shutdown()
+    assert.equal(await real.sendWebhook(url, null, null, { content: 'x' }), 'new1', 'a Manager without the test hook posts for real')
+    fs.rmSync(dataDir, { recursive: true, force: true })
+    assert.deepEqual(seen, ['POST /api/webhooks/1/abc?wait=true', 'PATCH /api/webhooks/1/abc/messages/m9', 'PATCH /api/webhooks/1/abc/messages/gone', 'POST /api/webhooks/1/abc?wait=true', 'POST /api/webhooks/1/abc?wait=true'])
+  } finally {
+    discord.close()
+  }
+}
+
+// The multi-user data of the live site, as it was on 2026-11-15, becomes one owner's.
+async function migration (dataDir) {
+  const hook = 'https://discord.com/api/webhooks/1/default'
+  const salt = 'oldsalt'
+  const hash = crypto.scryptSync('boss-password', salt, 64, { N: 2 ** 14 }).toString('hex')
+  const users = [{ id: 'u-ann', name: 'ann', admin: false, maxAccounts: 2, salt: 's', hash: '00' }, { id: 'u-boss', name: 'boss', admin: true, maxAccounts: 5, salt, hash }]
+  const user = (id, config, tokenOf) => {
+    fs.mkdirSync(path.join(dataDir, 'users', id, 'tokens'), { recursive: true })
+    fs.writeFileSync(path.join(dataDir, 'users', id, 'config.json'), JSON.stringify(config))
+    for (const accountId of tokenOf) {
+      const prefix = crypto.createHash('sha256').update(accountId).digest('hex').slice(0, 32)
+      fs.writeFileSync(path.join(dataDir, 'users', id, 'tokens', `${prefix}_live.dat`), `token of ${accountId} from ${id}`)
+    }
+  }
+  const guild = { track: true, trackWebhook: 'https://discord.com/api/webhooks/1/q', roleId: '4242424242', ranking: true, rankingWebhook: 'https://discord.com/api/webhooks/1/r', offlineWebhook: hook, announced: 123, rankedAt: { a: 1 }, rankingMessage: 'm7', lastSlot: 'x' }
+  user('u-boss', {
+    accounts: [{ id: 'acc-p', name: 'p4rme', uuid: 'uuid-p', servers: [{ id: 's1', host: 'a.gg', port: 25565, autoConnect: true, guild }, { id: 's2', host: 'b.gg', port: 25566, autoConnect: false, guild: { offlineWebhook: '' } }] }],
+    servers: { 'a.gg:25565': { buttons: [{ label: 'Daily', steps: '/daily' }, { label: 'Pay', steps: '/pay {purse} main' }], checkAddress: true, lobbyCommand: '/join a' }, 'b.gg:25566': { buttons: [], checkAddress: false } }
+  }, ['acc-p'])
+  user('u-ann', {
+    accounts: [{ id: 'acc-a', name: 'ann1', uuid: 'uuid-a', servers: [{ id: 's3', host: 'a.gg', port: 25565, autoConnect: true }] }, { id: 'acc-dup', name: 'p4rme', uuid: 'uuid-p', servers: [] }],
+    servers: { 'a.gg:25565': { buttons: [{ label: 'Ann', steps: '/ann' }], lobbyCommand: '/join ann' } }
+  }, ['acc-a', 'acc-dup'])
+  fs.writeFileSync(path.join(dataDir, 'users.json'), JSON.stringify(users))
+
+  assert.match(migrate(dataDir, { offlineWebhook: hook }), /2 users.*2 accounts, 3 connections.*buttons-a-gg/)
+  assert.equal(migrate(dataDir, { offlineWebhook: hook }), null, 'only once')
+  assert(fs.existsSync(path.join(dataDir, 'users.json.migrated')) && fs.existsSync(path.join(dataDir, 'users.migrated', 'u-ann', 'config.json')), 'the old files kept, renamed')
+  const config = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8'))
+  assert.deepEqual(config.accounts.map(a => a.name), ['p4rme', 'ann1'], 'the owner first, a Minecraft account once')
+  assert.equal(config.accounts[0].servers[0].guild, undefined, 'guild settings moved to the script')
+  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'tokens')).map(f => fs.readFileSync(path.join(dataDir, 'tokens', f), 'utf8')).sort(), ['token of acc-a from u-ann', 'token of acc-p from u-boss'], 'saved logins kept, the duplicate left out')
+  assert.equal(config.jobs.length, 1)
+  assert.deepEqual([config.jobs[0].action, config.jobs[0].conns, config.jobs[0].schedule.times.length], ['Guild ranking', ['s1'], 8])
+
+  // Loaded as the app does: the settings reach the scripts.
+  const { manager, scripts } = app(dataDir)
+  const owner = await Owner.open({ dataDir })
+  assert(await owner.login('boss', 'boss-password'), 'the admin\'s password is the login')
+  assert.equal(scripts.settingsFor('minehut-lobby', 's1').command, '/join a', 'the owner\'s lobby command')
+  assert.equal(scripts.settingsFor('minehut-lobby', 's3').command, '/join a', 'per address before: every account there')
+  assert.deepEqual([scripts.settingsFor('offline-alert', 's1').webhook, scripts.settingsFor('offline-alert', 's2').webhook], [hook, ''], 'a cleared alert stays off')
+  assert.deepEqual(scripts.settingsFor('guild', 's1'), { track: true, questsWebhook: guild.trackWebhook, roleId: '4242424242', rankingWebhook: guild.rankingWebhook })
+  assert.deepEqual(scripts.storeFor('guild', 's1').rankedAt, { a: 1 }, 'what the guild saved')
+  assert.deepEqual(scripts.instancesOf('guild').map(i => i.conn.server.id), ['s1'])
+  assert.deepEqual(scripts.instancesOf('address-check').map(i => i.conn.server.id).sort(), ['s1', 's3'], 'checkAddress was per address')
+  assert.deepEqual(scripts.actions('buttons-a-gg'), ['Daily', 'Pay'], 'the owner\'s buttons')
+  assert.deepEqual(scripts.instancesOf('buttons-a-gg').map(i => i.conn.server.id).sort(), ['s1', 's3'])
+  assert.equal(scripts.instancesOf('captcha').length, 3)
+  manager.shutdown()
+}
+
+// The site: one login, the pages' endpoints, scripts and jobs from the page, the data API.
+async function site (dataDir) {
+  await assert.rejects(Owner.open({ dataDir }), /ADMIN_USER/, 'first start needs the login')
+  await assert.rejects(Owner.open({ dataDir, adminName: 'boss', adminPassword: 'short' }), /password/)
+  const owner = await Owner.open({ dataDir, adminName: 'Boss', adminPassword: 'boss-password' })
+  const uuids = ['uuid-1', 'uuid-2', 'uuid-1']
   class FakeFlow {
     getMinecraftJavaToken () {
       const id = uuids.shift()
       return Promise.resolve({ profile: { id, name: 'Player' + id.slice(-1) } })
     }
   }
-  const users = new Users({ ...options, managerOptions: { flow: FakeFlow } })
+  const { manager, scripts, jobs } = app(dataDir, { flow: FakeFlow })
+  manager.outgoingIp = '203.0.113.5'
   const host = `127.0.0.1:${WEB_PORT}`
-  const server = startServer(users, { port: WEB_PORT, allowedHosts: [host] })
+  const dataToken = 'd'.repeat(40)
+  const server = startServer({ owner, manager, scripts, jobs }, { port: WEB_PORT, allowedHosts: [host], dataToken })
   await new Promise(resolve => server.on('listening', resolve))
 
-  const call = async (method, url, cookie, body) => {
-    const headers = { ...(cookie ? { cookie } : {}), ...(method === 'POST' ? { origin: `http://${host}`, 'content-type': 'application/json' } : {}) }
-    const res = await fetch(`http://${host}${url}`, { method, headers, redirect: 'manual', body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined })
+  const call = async (method, url, cookie, body, headers = {}) => {
+    const all = { ...(cookie ? { cookie } : {}), ...(method === 'POST' ? { origin: `http://${host}`, 'content-type': 'application/json' } : {}), ...headers }
+    const res = await fetch(`http://${host}${url}`, { method, headers: all, redirect: 'manual', body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined })
     const text = await res.text()
     let data = text
     try { data = JSON.parse(text) } catch {}
@@ -204,133 +345,120 @@ async function multiUser (dataDir) {
   const login = async (name, password) => (await call('POST', '/api/login', null, { name, password })).cookie
 
   // Nothing but the login page without a session.
-  const home = await call('GET', '/')
-  assert.equal(home.status, 302)
+  assert.equal((await call('GET', '/')).status, 302)
   assert.equal((await call('GET', '/login')).status, 200)
-  for (const url of ['/api/summary', '/api/groups', '/api/users', '/events', '/api/detail?id=x']) assert.equal((await call('GET', url)).status, 401, url)
+  for (const url of ['/api/summary', '/api/groups', '/api/scripts', '/api/jobs', '/api/settings', '/events', '/api/detail?id=x', '/api/me']) assert.equal((await call('GET', url)).status, 401, url)
   assert.equal((await call('POST', '/api/action/addAccount')).status, 401)
+  assert.equal((await call('POST', '/api/action/saveScript', null, { name: 'x', source: '' })).status, 401, 'no code from outside')
   assert.equal((await call('POST', '/api/login', null, { name: 'boss', password: 'wrong-password' })).status, 401)
-  assert.equal((await call('POST', '/api/login', null, { name: 'nobody', password: 'wrong-password' })).status, 401)
+  assert.equal((await call('POST', '/api/login', null, { name: 'nobody', password: 'boss-password' })).status, 401, 'the name counts')
   assert.equal((await fetch(`http://${host}/api/login`, { method: 'POST', headers: { origin: 'https://evil.com', 'content-type': 'application/json' }, body: '{}' })).status, 403)
 
   const boss = await login('BOSS', 'boss-password')
   assert(boss, 'names ignore case')
   const signed = await call('POST', '/api/login', null, { name: 'boss', password: 'boss-password' })
   assert(/HttpOnly/.test(signed.setCookie) && /SameSite=Lax/.test(signed.setCookie))
-  assert.equal((await call('GET', '/api/me', boss)).data.admin, true)
-  users.outgoingIp = '203.0.113.5'
-  assert.equal((await call('GET', '/api/me', boss)).data.ip, '203.0.113.5')
-  assert.equal(fs.readFileSync(path.join(dataDir, 'users.json'), 'utf8').includes('boss-password'), false, 'password stored in plain text')
-
-  // Admin only.
-  const admin = (name, body) => call('POST', '/api/action/' + name, boss, body)
-  assert.match((await admin('createUser', { name: 'a b', password: 'long-enough', maxAccounts: 1 })).data.error, /username/)
-  assert.match((await admin('createUser', { name: 'ann', password: 'short', maxAccounts: 1 })).data.error, /password/)
-  assert.match((await admin('createUser', { name: 'ann', password: 'long-enough', maxAccounts: -1 })).data.error, /limit/)
-  assert.equal((await admin('createUser', { name: 'ann', password: 'ann-password', maxAccounts: 1 })).status, 200)
-  assert.equal((await admin('createUser', { name: 'bob', password: 'bob-password', maxAccounts: 2 })).status, 200)
-  assert.match((await admin('createUser', { name: 'ANN', password: 'ann-password', maxAccounts: 1 })).data.error, /already exists/)
-  const ann = await login('ann', 'ann-password')
-  const bob = await login('bob', 'bob-password')
-  assert.equal((await call('GET', '/api/me', ann)).data.admin, false)
-  assert.equal((await call('GET', '/api/me', ann)).data.ip, undefined, 'only the admin sees the IP')
-  assert.equal((await call('GET', '/api/users', ann)).status, 403)
-  for (const name of ['createUser', 'setUserMax', 'setUserPassword', 'removeUser']) assert.equal((await call('POST', '/api/action/' + name, ann, {})).status, 403, name)
-  assert.equal((await call('POST', '/api/action/quit', boss)).status, 404, 'nobody stops the app from the page')
+  assert.deepEqual((await call('GET', '/api/me', boss)).data, { name: 'boss', ip: '203.0.113.5' })
+  assert(!fs.readFileSync(path.join(dataDir, 'owner.json'), 'utf8').includes('boss-password'), 'password stored in plain text')
+  for (const gone of ['createUser', 'setUserMax', 'setUserPassword', 'removeUser', 'quit']) assert.equal((await call('POST', '/api/action/' + gone, boss)).status, 404, gone)
+  assert.equal((await call('GET', '/api/users', boss)).status, 404)
 
   // Old hashes keep working and get replaced at login.
-  const bossUser = users.list.find(u => u.name === 'boss')
   const oldHash = crypto.scryptSync('boss-password', 'oldsalt', 64).toString('hex')
-  Object.assign(bossUser, { salt: 'oldsalt', hash: oldHash })
-  delete bossUser.cost
+  Object.assign(owner.saved, { salt: 'oldsalt', hash: oldHash })
+  delete owner.saved.cost
   assert(await login('boss', 'boss-password'), 'old hash accepted')
-  assert(bossUser.cost > 16384 && bossUser.hash !== oldHash, 'old hash replaced')
-  assert(await login('boss', 'boss-password'), 'new hash accepted')
+  assert(owner.saved.cost > 16384 && owner.saved.hash !== oldHash, 'old hash replaced')
 
-  // Limits and sign-in stay per user; one Minecraft account has one user.
-  const summary = async cookie => (await call('GET', '/api/summary', cookie)).data
-  const add = async cookie => {
-    const result = await call('POST', '/api/action/addAccount', cookie)
-    await wait(50)
-    return result
-  }
-  assert.equal((await add(ann)).status, 200)
-  assert.equal((await summary(ann)).accounts[0].name, 'Player1')
-  assert.equal((await summary(ann)).maxAccounts, 1)
-  assert.match((await add(ann)).data.error, /limit is 1/)
-  assert.equal((await add(bob)).status, 200)
-  assert.equal((await summary(bob)).accounts[0].name, 'Player2')
-  assert.equal((await admin('setUserMax', { id: users.overview().find(u => u.name === 'bob').id, maxAccounts: 3 })).status, 200)
-  assert.equal((await add(bob)).status, 200)
-  assert.equal((await summary(bob)).accounts.length, 2)
-  await add(bob)
-  assert.match((await summary(bob)).signIn.error, /already added/, 'account already on another user')
-  assert.equal((await summary(bob)).accounts.length, 2)
+  // Accounts: one Minecraft account once.
+  const summary = async () => (await call('GET', '/api/summary', boss)).data
+  const add = async () => { const r = await call('POST', '/api/action/addAccount', boss); await wait(50); return r }
+  assert.equal((await add()).status, 200)
+  assert.equal((await add()).status, 200)
+  await add()
+  assert.match((await summary()).signIn.error, /already added/)
+  assert.deepEqual((await summary()).accounts.map(a => a.name), ['Player1', 'Player2'])
+  const accountId = (await summary()).accounts[0].id
+  assert.equal((await call('POST', '/api/action/addServer', boss, { accountId, address: 'shared.example.com', autoConnect: false })).status, 200)
+  for (let i = 0; i < 9; i++) assert.equal((await call('POST', '/api/action/addServer', boss, { accountId, address: `s${i}.example.com` })).status, 200)
+  assert.match((await call('POST', '/api/action/addServer', boss, { accountId, address: 'one-more.example.com' })).data.error, /10 servers/)
+  const connId = (await summary()).accounts[0].servers[0].id
+  assert.equal((await call('GET', '/api/detail?id=' + connId, boss)).status, 200)
+  assert.deepEqual((await call('GET', '/api/detail?id=' + connId, boss)).data.scripts, [], 'no script with actions there yet')
+  assert.equal((await call('GET', '/api/detail?id=nope', boss)).status, 400)
 
-  // Another user's ids and settings don't exist for you.
-  const annAccount = (await summary(ann)).accounts[0]
-  const bobAccount = (await summary(bob)).accounts[0]
-  assert.equal((await call('POST', '/api/action/addServer', bob, { accountId: annAccount.id, address: 'x.example.com' })).status, 400)
-  assert.equal((await call('POST', '/api/action/removeAccount', bob, { id: annAccount.id })).status, 400)
-  assert.equal((await call('POST', '/api/action/addServer', ann, { accountId: annAccount.id, address: 'shared.example.com', autoConnect: false })).status, 200)
-  assert.equal((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: 'shared.example.com', autoConnect: false })).status, 200)
-  const serverId = (await summary(ann)).accounts[0].servers[0].id
-  for (const name of ['connect', 'disconnect', 'removeServer', 'send', 'closeMenu']) assert.equal((await call('POST', '/api/action/' + name, bob, { id: serverId, text: 'x' })).status, 400, name)
-  assert.equal((await call('GET', '/api/detail?id=' + serverId, bob)).status, 400)
-  assert.equal((await call('GET', '/api/detail?id=' + serverId, ann)).status, 200)
-  const address = 'shared.example.com:25565'
-  assert.equal((await call('POST', '/api/action/setLobbyCommand', ann, { address, value: '/join ann' })).status, 200)
-  assert.equal((await summary(bob)).accounts[0].servers[0].lobbyCommand, '', 'lobby command per user')
-  // Addresses from a request are only keys, never a way into every object in the app.
-  for (const name of ['setLobbyCommand', 'setCheckAddress']) {
-    for (const bad of ['__proto__', 'constructor', 'nope:1']) {
-      const refused = await call('POST', '/api/action/' + name, bob, { address: bad, value: '/pay bob 999' })
-      assert.match(refused.data.error, /Unknown server/, bad)
-    }
-  }
-  assert.match((await call('POST', '/api/action/runAll', bob, { address: '__proto__' })).data.error, /Unknown server/)
-  assert.equal(({}).lobbyCommand, undefined, 'nothing added to every object')
-  assert.equal(({}).checkAddress, undefined, 'nothing added to every object')
-  assert.equal((await summary(ann)).accounts[0].servers[0].lobbyCommand, '/join ann', 'own setting intact')
+  // Scripts from the page: a broken one is refused whole, names and keys are only names.
+  assert.match((await call('POST', '/api/action/saveScript', boss, { name: 'bad', source: 'module.exports = {' })).data.error, /Unexpected|end of input/)
+  assert.match((await call('POST', '/api/action/saveScript', boss, { name: 'bad', source: 'module.exports = { onJoin: 5 }' })).data.error, /onJoin must be a function/)
+  assert.match((await call('POST', '/api/action/saveScript', boss, { name: 'bad', source: 'throw new Error("at load")' })).data.error, /Line 1: at load/)
+  for (const bad of ['__proto__', '../x', 'Upper', '']) assert.match((await call('POST', '/api/action/saveScript', boss, { name: bad, source: '' })).data.error, /script name/, bad)
+  const source = "module.exports = { settings: { n: { type: 'number', default: 2 } }, defaultTargets: { addresses: ['shared.example.com:25565'] }, actions: { Hi: ctx => 'hi ' + ctx.settings.n } }"
+  assert.equal((await call('POST', '/api/action/saveScript', boss, { name: 'hello', source })).status, 200)
+  assert(fs.existsSync(path.join(dataDir, 'scripts', 'hello.js')))
+  const listed = (await call('GET', '/api/scripts', boss)).data.find(s => s.name === 'hello')
+  assert.deepEqual([listed.actions, listed.values, listed.running.map(r => r.id)], [['Hi'], { n: 2 }, [connId]], 'its default target and settings')
+  assert.deepEqual((await call('GET', '/api/detail?id=' + connId, boss)).data.scripts, [{ script: 'hello', actions: ['Hi'] }])
+  assert.match((await call('POST', '/api/action/setScriptSettings', boss, { name: 'hello', values: { nope: 1 } })).data.error, /no setting nope/)
+  assert.match((await call('POST', '/api/action/setScriptSettings', boss, { name: 'hello', values: { n: 'x' } })).data.error, /number/)
+  assert.equal((await call('POST', '/api/action/setScriptOverride', boss, { name: 'hello', id: connId, values: { n: 7 } })).status, 200)
+  assert.equal(scripts.settingsFor('hello', connId).n, 7)
+  assert.match((await call('POST', '/api/action/setScriptOverride', boss, { name: 'hello', id: 'nope', values: {} })).data.error, /Unknown connection/)
+  assert.match((await call('POST', '/api/action/setScriptTargets', boss, { name: '__proto__', targets: {} })).data.error, /Unknown script/)
+  assert.match((await call('POST', '/api/action/runAction', boss, { name: 'hello', action: 'Hi', address: 'nowhere:1' })).data.error, /Unknown server/)
+  assert.match((await call('POST', '/api/action/runAction', boss, { name: 'hello', action: 'constructor', id: connId })).data.error, /no action/)
+  assert.deepEqual((await call('POST', '/api/action/runAction', boss, { name: 'hello', action: 'Hi', id: connId })).data, { started: 1 })
+  await until('not ready reported', () => manager.conn(connId).result === 'Hi: Not ready: offline')
+  assert.equal(({}).n, undefined, 'nothing added to every object')
 
-  // Only listed servers: no internal addresses, no lookalikes.
-  for (const bad of ['127.0.0.1:80', '169.254.169.254:80', 'localhost:22', '10.0.0.1:6379', 'evil.com', 'example.com.evil.com', 'notexample.com', 'exact.test.evil.com']) {
-    assert.match((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: bad })).data.error, /allowed server list/, bad)
-  }
-  assert.equal((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: 'exact.test' })).status, 200)
-  for (let i = 0; i < 8; i++) assert.equal((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: `s${i}.example.com` })).status, 200)
-  assert.match((await call('POST', '/api/action/addServer', bob, { accountId: bobAccount.id, address: 'one-more.example.com' })).data.error, /10 servers/)
-  const outsideId = users.overview().find(u => u.name === 'bob').id
-  const bobServers = users.manager(outsideId).config.accounts[0].servers
-  bobServers[0].host = 'old.not-listed.net' // saved before the list existed
-  assert.equal((await call('POST', '/api/action/connect', bob, { id: bobServers[0].id })).status, 200)
-  assert.equal(users.manager(outsideId).conns.get(bobServers[0].id).status, 'offline')
-  assert.match(users.manager(outsideId).conns.get(bobServers[0].id).message, /allowed server list/)
-  bobServers[0].host = 'shared.example.com'
+  // Jobs from the page.
+  assert.match((await call('POST', '/api/action/saveJob', boss, { job: { name: 'J', script: 'hello', action: 'Hi', schedule: { type: 'daily', times: 'soon' } } })).data.error, /Daily/)
+  assert.match((await call('POST', '/api/action/saveJob', boss, { job: { name: 'J', script: 'hello', action: 'Nope', schedule: { type: 'every', minutes: 5 } } })).data.error, /no action/)
+  assert.equal((await call('POST', '/api/action/saveJob', boss, { job: { name: 'J', script: 'hello', action: 'Hi', schedule: { type: 'every', minutes: 5 } } })).status, 200)
+  const [job] = (await call('GET', '/api/jobs', boss)).data
+  assert.equal(job.next - job.createdAt, 5 * 60000)
+  assert.equal((await call('POST', '/api/action/deleteScript', boss, { name: 'hello' })).status, 200)
+  assert.deepEqual((await call('GET', '/api/jobs', boss)).data, [], 'its jobs went with it')
 
-  const annManager = users.manager(users.overview().find(u => u.name === 'ann').id)
-  const bobManager = users.manager(users.overview().find(u => u.name === 'bob').id)
-  annManager.setButtons(address, [{ label: 'Ann', steps: '/ann' }])
-  assert.deepEqual(bobManager.settings(address).buttons, [], 'buttons per user')
+  // Reconnect settings.
+  assert.match((await call('POST', '/api/action/setReconnect', boss, { values: { firstDelay: 1 } })).data.error, /between/)
+  assert.equal((await call('POST', '/api/action/setReconnect', boss, { values: { firstDelay: 10000, stopWords: 'banned' } })).status, 200)
+  assert.equal((await call('POST', '/api/action/setConnReconnect', boss, { id: connId, values: { firstDelay: 2000 } })).status, 200)
+  assert.deepEqual([manager.timing(manager.conn(connId)).firstDelay, manager.timing(manager.conn(connId)).stopWords], [2000, ['banned']], 'the connection\'s own, then everyone\'s')
+  const settings = (await call('GET', '/api/settings', boss)).data
+  assert.deepEqual([settings.reconnect.firstDelay, settings.defaults.firstDelay, settings.dataToken], [10000, 5000, true])
 
-  // Passwords: the old one and its sessions stop working.
-  assert.match((await call('POST', '/api/password', bob, { current: 'wrong-password', next: 'bob-password-2' })).data.error, /current password/)
-  assert.match((await call('POST', '/api/password', bob, { current: 'bob-password', next: 'short' })).data.error, /password/)
-  assert.equal((await call('POST', '/api/password', bob, { current: 'bob-password', next: 'bob-password-2' })).status, 200)
-  assert.equal((await call('GET', '/api/me', bob)).status, 401)
-  assert.equal((await call('POST', '/api/login', null, { name: 'bob', password: 'bob-password' })).status, 401)
-  const bob2 = await login('bob', 'bob-password-2')
-  assert(bob2)
-  assert.equal((await call('POST', '/api/logout', bob2)).status, 200)
-  assert.equal((await call('GET', '/api/me', bob2)).status, 401)
+  // What scripts publish: a token of its own, and /api/quests as the mod knows it.
+  const bearer = { authorization: `Bearer ${dataToken}` }
+  assert.match((await call('GET', '/api/data/quests', null)).data.error, /No token/)
+  assert.equal((await call('GET', '/api/data/quests', boss)).status, 401, 'a session is not the token')
+  assert.equal((await call('GET', '/api/data/quests', null, null, bearer)).status, 404)
+  assert.deepEqual((await call('GET', '/api/quests', null, null, bearer)).data, { endsAt: null, readAt: null, quests: [] }, 'what the mod expects before any read')
+  assert.equal((await call('GET', '/api/data/__proto__', null, null, bearer)).status, 404)
+  scripts.publish('quests', { endsAt: 5, readAt: 4, quests: [{ name: 'Q', task: 'T', done: false }] })
+  assert.deepEqual((await call('GET', '/api/quests', null, null, { 'x-quests-token': dataToken })).data.quests, [{ name: 'Q', task: 'T', done: false }])
+  assert.equal((await call('GET', '/api/data/quests', null, null, bearer)).data.endsAt, 5)
+  assert.throws(() => scripts.publish('../x', 1), /published name/)
+  assert(JSON.parse(fs.readFileSync(path.join(dataDir, 'published.json'), 'utf8')).quests, 'kept across restarts')
+
+  // Passwords: the old one and its sessions stop working; ADMIN_PASSWORD still gets in.
+  assert.match((await call('POST', '/api/password', boss, { current: 'wrong-password', next: 'boss-password-2' })).data.error, /current password/)
+  assert.match((await call('POST', '/api/password', boss, { current: 'boss-password', next: 'short' })).data.error, /password/)
+  assert.equal((await call('POST', '/api/password', boss, { current: 'boss-password', next: 'boss-password-2' })).status, 200)
+  assert.equal((await call('GET', '/api/me', boss)).status, 401)
+  const again = await Owner.open({ dataDir, adminName: 'boss', adminPassword: 'boss-password' })
+  assert(await again.login('boss', 'boss-password-2'), 'the new password')
+  assert(await again.login('Boss', 'boss-password'), 'ADMIN_PASSWORD recovers the login')
+  assert(await again.login('boss', 'boss-password-2'), 'and does not replace the saved password')
+  await assert.rejects(again.login('boss', 'boss-passwordx'), /Wrong username or password/)
+  const boss2 = await login('boss', 'boss-password-2')
+  assert.equal((await call('POST', '/api/logout', boss2)).status, 200)
+  assert.equal((await call('GET', '/api/me', boss2)).status, 401)
 
   // Wrong passwords never lock anyone out, and the slow hash stays limited to two at a time.
-  for (let i = 0; i < 8; i++) assert.equal((await call('POST', '/api/login', null, { name: 'ann', password: 'wrong-password' })).status, 401)
-  assert(await login('ann', 'ann-password'), 'still able to log in')
-  const parallel = await Promise.all(Array.from({ length: 12 }, () => call('POST', '/api/login', null, { name: 'ann', password: 'wrong-password' })))
+  const parallel = await Promise.all(Array.from({ length: 12 }, () => call('POST', '/api/login', null, { name: 'boss', password: 'wrong-password' })))
   assert.equal(parallel.filter(result => result.status === 401).length, 2)
   assert.equal(parallel.filter(result => result.status === 429).length, 10)
-  assert(await login('ann', 'ann-password'), 'the limit ends with the requests')
+  assert(await login('boss', 'boss-password-2'), 'the limit ends with the requests')
 
   // A bad request target gets an answer instead of leaving the connection open.
   const answer = await new Promise(resolve => {
@@ -341,9 +469,9 @@ async function multiUser (dataDir) {
   assert.match(answer, /^HTTP\/1\.1 400/)
 
   // Hosted: the cookie cannot be set by a neighbour site, and only https origins count.
-  const hosted = startServer(users, { port: WEB_PORT + 1, allowedHosts: ['afk.example.com'], secure: true })
+  const hosted = startServer({ owner, manager, scripts, jobs }, { port: WEB_PORT + 1, allowedHosts: ['afk.example.com'], secure: true })
   await new Promise(resolve => hosted.on('listening', resolve))
-  const hostedLogin = origin => fetch(`http://127.0.0.1:${WEB_PORT + 1}/api/login`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'boss', password: 'boss-password' }) })
+  const hostedLogin = origin => fetch(`http://127.0.0.1:${WEB_PORT + 1}/api/login`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'boss', password: 'boss-password-2' }) })
   assert.equal((await hostedLogin('http://afk.example.com')).status, 403)
   const hostedCookie = (await hostedLogin('https://afk.example.com')).headers.get('set-cookie')
   assert.match(hostedCookie, /^__Host-afk_session=[0-9a-f]+;.*Path=\/; HttpOnly; SameSite=Lax; Secure$/)
@@ -352,26 +480,9 @@ async function multiUser (dataDir) {
   assert.equal((await hostedMe(hostedCookie.split(';')[0].replace('__Host-', ''))).status, 401, 'a cookie without the prefix is ignored')
   hosted.closeAllConnections()
   hosted.close()
-
-  // Everything survives a restart, and a removed user leaves nothing behind.
-  const again = new Users({ ...options, managerOptions: { flow: FakeFlow } })
-  assert.deepEqual(again.overview().map(u => [u.name, u.accounts]), [['boss', 0], ['ann', 1], ['bob', 2]])
-  assert.deepEqual(again.manager(again.overview()[1].id).settings(address).buttons, [{ label: 'Ann', steps: '/ann' }])
-  // ADMIN_PASSWORD still opens the admin account after its password changed on the page, and nobody else's.
-  await again.setPassword(again.overview().find(u => u.name === 'boss').id, 'a-new-boss-password')
-  assert(await again.login('boss', 'a-new-boss-password'), 'the new password')
-  assert(await again.login('Boss', 'boss-password'), 'ADMIN_PASSWORD recovers the admin account')
-  assert(await again.login('boss', 'a-new-boss-password'), 'and does not replace the saved password')
-  await assert.rejects(again.login('ann', 'boss-password'), /Wrong username or password/, 'not other accounts')
-  await assert.rejects(again.login('boss', 'boss-passwordx'), /Wrong username or password/)
-  const annId = users.overview().find(u => u.name === 'ann').id
-  const bossId = users.overview().find(u => u.name === 'boss').id
-  assert.match((await admin('removeUser', { id: bossId })).data.error, /yourself/)
-  assert.equal((await admin('removeUser', { id: annId })).status, 200)
-  assert.equal((await call('GET', '/api/me', ann)).status, 401)
-  assert(!fs.existsSync(path.join(dataDir, 'users', annId)), 'saved logins deleted')
   server.closeAllConnections()
   server.close()
+  manager.shutdown()
 }
 
 function fakeServer () {
@@ -416,8 +527,11 @@ function openMenu (client) {
   })
 }
 
-// Real timings: the pay loop and the click gaps are the part most likely to misbehave.
-async function rewardsAndPayments (manager, id, conn, server, address, clicks, chats) {
+const say = (sc, line) => sc.write('system_chat', { content: nbt.comp({ text: nbt.string(line) }), isActionBar: false })
+
+// Real timings: the pay loop and the click gaps are the part most likely to misbehave. The old group
+// buttons are scripts now, made the way the migration makes them.
+async function rewardsAndPayments ({ manager, scripts }, id, conn, server, address, clicks, chats) {
   const data = require('minecraft-data')(VERSION)
   const sc = server.lastClient
   const stack = name => ({ itemCount: 1, itemId: data.itemsByName[name].id, addedComponentCount: 0, removedComponentCount: 0, components: [], removeComponents: [] })
@@ -428,7 +542,6 @@ async function rewardsAndPayments (manager, id, conn, server, address, clicks, c
   }
   const opened = name => show(3, 0, { 1: 'minecart', 2: name })
   const seen = clicks.length
-  const steps = '/rewards\nclick 2 chest_minecart\nclick all diamond\nclose'
   sc.on('window_click', p => {
     if (p.windowId === 3 && p.slot === 2) show(4, 4, { 11: 'lime_stained_glass_pane', 15: 'diamond', 20: 'diamond', 30: 'gray_dye' })
     if (p.windowId === 4) sc.write('set_slot', { windowId: 4, stateId: 2, slot: p.slot, item: stack('lime_stained_glass_pane') })
@@ -436,15 +549,17 @@ async function rewardsAndPayments (manager, id, conn, server, address, clicks, c
   const rewards = p => { if (p.command === 'rewards') opened(sc.claimed ? 'minecart' : 'chest_minecart') }
   sc.on('chat_command', rewards)
   sc.on('chat_command_signed', rewards)
-  manager.runGroup(address, steps)
-  await until('rewards claimed', () => !conn.running, 20000)
-  assert.equal(conn.result, 'Clicked 2 diamond')
+  scripts.save('buttons-test', buttonsScript(address, [
+    { label: 'Rewards', steps: '/rewards\nclick 2 chest_minecart\nclick all diamond\nclose' },
+    { label: 'Gems', steps: '/paygems {purse.2} main' }
+  ]))
+  const action = async label => (await scripts.runAction('buttons-test', label, [id]))[id]
+  assert.equal(await action('Rewards'), 'Clicked 2 diamond')
   assert.deepEqual(clicks.slice(seen).map(c => c.slot), [2, 15, 20], 'only the slot asked for, then each diamond once')
   assert.equal(manager.detail(id).menu, null, 'menu closed afterwards')
+  assert.equal(conn.result, 'Rewards: Clicked 2 diamond', 'shown on the Group page')
   sc.claimed = true
-  manager.runGroup(address, steps)
-  await until('nothing to claim', () => !conn.running, 20000)
-  assert.equal(conn.result, 'Nothing to do: slot 2 is minecart')
+  assert.equal(await action('Rewards'), 'Failed: Nothing to do: slot 2 is minecart', 'a helper\'s refusal: no script line')
   assert.equal(clicks.length, seen + 3, 'plain minecart is never clicked')
 
   const text = value => nbt.comp({ text: nbt.string(value) })
@@ -459,36 +574,119 @@ async function rewardsAndPayments (manager, id, conn, server, address, clicks, c
   }
   sc.on('chat_command', pay)
   sc.on('chat_command_signed', pay)
-  manager.setButtons(address, [{ label: 'Gems', steps: '/paygems {purse.2} main' }])
-  assert.equal(manager.groups()[0].buttons[0].label, 'Gems')
-  assert.equal(manager.groups()[0].accounts[0].name, 'Tester')
-  assert.throws(() => manager.setButtons(address, [{ label: 'x', steps: 'click nope' }]), /click <slot>/)
-  manager.runGroup(address, manager.groups()[0].buttons[0].steps)
-  await until('balance drained', () => !conn.running, 30000)
-  assert.equal(conn.result, 'All sent in 2 payments')
+  assert.deepEqual(manager.groups()[0].accounts.map(a => a.name), ['Tester'])
+  assert.equal(await action('Gems'), 'All sent in 2 payments')
   assert(chats.includes('/paygems 2.7k main') && chats.includes('/paygems 80 main'))
   gems('500')
   manager.runGroup(address, '/paygems {purse.2} main')
-  await until('refused payment stops', () => !conn.running, 30000)
+  await until('refused payment stops', () => !conn.running && conn.result.startsWith('Stuck'), 30000)
   assert.equal(conn.result, 'Stuck at 500: the payment changed nothing')
 
-  manager.setButtons(address, [{ label: 'Bad', steps: '/x {nothere}' }, { label: 'Ok', steps: '/after' }, { label: 'Self', steps: '/pay tester' }])
-  manager.runAll(address)
-  await until('run all', () => !conn.running && conn.result.startsWith('Bad'), 20000)
-  assert.equal(conn.result, 'Bad: {nothere} is not on the scoreboard · Ok: Done · Self: Skipped: named in the command')
-  await until('button after a failed one', () => chats.includes('/after'))
-  manager.setButtons(address, [])
-  assert.throws(() => manager.runAll(address), /no buttons/)
+  scripts.save('buttons-test', buttonsScript(address, [{ label: 'Bad', steps: '/x {nothere}' }, { label: 'Ok', steps: '/after' }, { label: 'Self', steps: '/pay tester' }]))
+  await scripts.runAll('buttons-test', [id])
+  assert.equal(conn.result, 'Bad: Failed: {nothere} is not on the scoreboard · Ok: Done · Self: Skipped: named in the command')
+  assert(chats.includes('/after'), 'the button after a failed one')
+  scripts.remove('buttons-test')
+  assert.throws(() => scripts.runAction('buttons-test', 'Ok', [id]), /Unknown script/)
+}
+
+// What a script can do, and what the engine does for it.
+async function engineChecks ({ manager, scripts, jobs }, id, conn, server, chats) {
+  const source = `module.exports = {
+    settings: { word: { default: 'ping' }, n: { type: 'number', default: 1 } },
+    onLoad (ctx) { ctx.on('status', status => { ctx.store.statuses = [...(ctx.store.statuses ?? []), status] }) },
+    onJoin (ctx) {
+      ctx.store.joins = (ctx.store.joins ?? 0) + 1
+      ctx.on('message', message => { if (ctx.plain(message.toString()).includes(ctx.settings.word)) ctx.say('/pong ' + ctx.settings.n) })
+      ctx.label('tested')
+      ctx.panel('status', { title: 'Test', lines: ['joined ' + ctx.store.joins] })
+    },
+    actions: {
+      Hello: async ctx => { ctx.say('/hello'); return 'said hello' },
+      Boom: () => { throw new Error('boom') },
+      Hold: ctx => { ctx.hold('testing'); return 'held' },
+      Chat: async ctx => (await ctx.waitForChat(/^answer \\d+$/, { timeout: 3000 })) ?? 'nothing'
+    }
+  }`
+  const listeners = () => conn.bot.listenerCount('message')
+  const before = listeners()
+  scripts.save('t', source)
+  assert.equal(scripts.instancesOf('t').length, 0, 'runs nowhere until picked')
+  scripts.setTargets('t', { conns: [id] })
+  assert.equal(listeners(), before + 1)
+  assert.equal(manager.summary().accounts[0].servers[0].label.split(' · ').includes('tested'), true, 'its label next to the status')
+  assert.deepEqual(manager.detail(id).panels.find(p => p.key === 't:status').lines, ['joined 1'])
+  say(server.lastClient, 'ping')
+  await until('script answers chat', () => chats.includes('/pong 1'))
+  scripts.setOverride('t', id, { n: 5 })
+  assert.equal(listeners(), before + 1, 'restarted, not doubled')
+  say(server.lastClient, 'ping')
+  await until('answers with the connection\'s setting', () => chats.includes('/pong 5'))
+  assert.equal(scripts.storeFor('t', id).joins, 2, 'kept between starts')
+  assert.deepEqual(await scripts.runAction('t', 'Hello', [id]), { [id]: 'said hello' })
+  await until('action reaches the server', () => chats.includes('/hello'))
+  assert.match((await scripts.runAction('t', 'Boom', [id]))[id], /^Failed: Line 12: boom$/)
+  assert(conn.chat.some(line => /^\[t\] Boom: Failed/.test(line.text)), 'and in its chat')
+  const answer = scripts.runAction('t', 'Chat', [id])
+  await wait(300)
+  say(server.lastClient, 'answer 42')
+  assert.deepEqual(await answer, { [id]: 'answer 42' })
+  assert.equal(listeners(), before + 1, 'waitForChat cleans up')
+
+  // A mistake in a listener is logged, never thrown into the app.
+  scripts.save('oops', "module.exports = { defaultTargets: { all: true }, onJoin (ctx) { ctx.on('message', () => { throw new Error('in a listener') }) } }")
+  say(server.lastClient, 'anything')
+  await until('listener error logged', () => conn.chat.some(line => line.text === '[oops] error: Line 1: in a listener'))
+  assert.match(scripts.list().find(s => s.name === 'oops').running[0].error, /in a listener/)
+  scripts.remove('oops')
+
+  // Jobs: due runs now; held, it waits and runs once when the hold ends.
+  const start = Date.now()
+  jobs.now = () => start
+  const jobId = jobs.save({ name: 'Hi', script: 't', action: 'Hello', schedule: { type: 'every', minutes: 1 } })
+  const hellos = () => chats.filter(c => c === '/hello').length
+  const job = jobs.job(jobId)
+  jobs.tick(start + 30000)
+  await wait(300)
+  assert.equal(hellos(), 1, 'not due yet')
+  jobs.tick(start + 61000)
+  await until('job ran', () => hellos() === 2)
+  await until('its result kept', () => job.last?.results[id] === 'said hello')
+  await scripts.runAction('t', 'Hold', [id])
+  assert.equal(manager.isReady(conn), false)
+  assert.equal(manager.summary().accounts[0].servers[0].held, 'testing')
+  jobs.tick(start + 121000)
+  jobs.tick(start + 181000)
+  await wait(300)
+  assert.deepEqual(job.pending, [id], 'waiting for the connection, once')
+  assert.equal(hellos(), 2)
+  manager.setHold(conn, 't', null)
+  jobs.tick(start + 182000)
+  await until('ran once when ready', () => hellos() === 3)
+  await wait(300)
+  jobs.tick(start + 183000)
+  await wait(300)
+  assert.equal(hellos(), 3, 'two missed runs made one')
+  jobs.now = () => Date.now()
+
+  // Its things go when it goes.
+  scripts.remove('t')
+  jobs.removeScript('t')
+  assert.equal(listeners(), before)
+  assert(!manager.summary().accounts[0].servers[0].label.includes('tested'))
+  assert(!manager.detail(id).panels.some(p => p.key.startsWith('t:')))
+  assert.deepEqual(manager.config.jobs, [])
 }
 
 async function endToEnd (dataDir) {
   const { server, clicks, chats, doubleMoves } = fakeServer()
   await new Promise(resolve => server.on('listening', resolve))
-  const manager = new Manager({ dataDir, tokens: { factory: () => { throw new Error('unused') }, remove: async () => {} }, botOptions: { auth: 'offline', username: 'Tester' } })
+  const world = app(dataDir, { botOptions: { auth: 'offline', username: 'Tester' } })
+  const { manager, scripts } = world
   manager.config.accounts.push({ id: 'a1', name: 'Tester', uuid: 'u', servers: [] })
-  manager.addServer('a1', `127.0.0.1:${PORT}`, true)
-  const id = manager.config.accounts[0].servers[0].id
+  const id = manager.addServer('a1', `127.0.0.1:${PORT}`, true)
   const conn = manager.conns.get(id)
+  assert.deepEqual(scripts.of(conn).map(i => i.name).sort(), ['captcha', 'map-wall', 'minehut-lobby', 'offline-alert', 'where'], 'the shipped scripts on a new connection')
 
   manager.connect(id)
   await until('spawn', () => conn.status === 'online')
@@ -497,6 +695,7 @@ async function endToEnd (dataDir) {
   assert.equal(light.skyLight, undefined, 'chunk light is dropped')
   assert.equal(conn.bot._client.listenerCount('update_light'), 0, 'light updates are ignored')
   await until('server chat line', () => conn.chat.some(c => c.text === 'hello from server'))
+  assert.equal(conn.bot._client._lastChatHistory.length, 0, 'no chat report history is kept')
   await until('tick_end after a position', () => doubleMoves.seen > 0 && doubleMoves.ticks > 0)
   manager.addChat(conn, 'x'.repeat(5000))
   assert.equal(conn.chat.at(-1).text.length, 2000, 'long lines are cut')
@@ -508,7 +707,7 @@ async function endToEnd (dataDir) {
   assert.deepEqual(manager.runGroup('other.server:25565', '/elsewhere'), { started: 0 }, 'other servers are left alone')
   assert.deepEqual(manager.runGroup(address, '/everyone'), { started: 1 })
   await until('commands reach the server', () => ['/daily', 'hi all', '/everyone'].every(c => chats.includes(c)))
-  await until('group run to finish', () => !conn.running)
+  await until('group run to finish', () => !conn.running && conn.result === 'Done')
   assert(!chats.includes('/elsewhere'))
   manager.runGroup(address, '/pay 5 tester')
   await until('skip report', () => conn.result?.startsWith('Skipped'))
@@ -531,10 +730,11 @@ async function endToEnd (dataDir) {
     title: 'My Board',
     lines: [{ text: 'Money: 5k', number: '' }, { text: 'kills', number: '7' }, { text: 'Rank:  VIP', number: '' }]
   })
+  await until('where script label', () => manager.summary().accounts[0].servers[0].label === 'My Board')
 
   // A map's picture, whole or in pieces; icon-only updates change nothing.
   const pixelsOf = map => Buffer.from(map.pixels, 'base64')
-  const newest = () => manager.maps(id).loose
+  const newest = () => manager.maps(id).maps
   sc.write('map', { itemDamage: 7, scale: 0, locked: true, columns: 128, rows: 128, x: 0, y: 0, data: Buffer.alloc(16384, 34) })
   await until('map picture', () => newest().length === 1)
   sc.write('map', { itemDamage: 7, scale: 0, locked: true, columns: 2, rows: 1, x: 10, y: 3, data: Buffer.from([50, 51]) })
@@ -545,7 +745,6 @@ async function endToEnd (dataDir) {
   for (let n = 1; n <= 4; n++) sc.write('map', { itemDamage: n, scale: 0, locked: true, columns: 1, rows: 1, x: 0, y: 0, data: Buffer.from([n]) })
   await until('newest maps', () => newest()[0]?.id === 4)
   assert.deepEqual(newest().map(m => m.id), [4, 3, 2, 1, 7], 'newest first')
-  assert.equal(manager.maps(id).wall, null)
   for (let n = 10; n < 20; n++) sc.write('map', { itemDamage: n, scale: 0, locked: true, columns: 1, rows: 1, x: 0, y: 0, data: Buffer.from([n]) })
   await until('more maps', () => newest()[0]?.id === 19)
 
@@ -559,16 +758,16 @@ async function endToEnd (dataDir) {
   let tile = 10
   for (const y of [22, 21]) for (const x of [2, 1, 0, -1, -2]) hang(1000 + tile, x + 0.5, y + 0.5, 2, tile++)
   hang(1100, 40.5, 64.5, 4, 1) // a stray frame elsewhere must not stretch the picture
-  await until('wall of maps', () => manager.maps(id).wall?.tiles.length === 10)
-  const { wall, loose } = manager.maps(id)
+  const wallOf = () => manager.detail(id).panels.find(p => p.key === 'map-wall:wall')?.wall
+  await until('wall of maps', () => wallOf()?.tiles.length === 10)
+  const wall = wallOf()
   const place = tileId => { const t = wall.tiles.find(t => t.id === tileId); return [t.column, t.row] }
   assert.deepEqual([wall.columns, wall.rows], [5, 2])
   assert.deepEqual(place(10), [0, 0])
   assert.deepEqual(place(14), [4, 0])
   assert.deepEqual(place(19), [4, 1])
-  assert(!loose.some(m => m.id === 10), 'a framed map is not shown twice')
   sc.write('entity_destroy', { entityIds: [1010] })
-  await until('frame removed', () => manager.maps(id).wall.tiles.length === 9)
+  await until('frame removed', () => wallOf()?.tiles.length === 9)
 
   // A deleted message must not wipe the tracking counters.
   const client = conn.bot._client
@@ -590,9 +789,11 @@ async function endToEnd (dataDir) {
   assert.equal(client._lastSeenMessages.pending, 0)
   assert.equal(conn.status, 'online')
   assert.equal(manager.detail(id).sidebar, null, 'sidebar cleared by a server switch')
-  assert.deepEqual(manager.maps(id), { wall: null, loose: [] }, 'maps cleared by a server switch')
+  assert.deepEqual(manager.maps(id), { maps: [] }, 'maps cleared by a server switch')
+  await until('wall gone with them', () => !wallOf())
 
-  await rewardsAndPayments(manager, id, conn, server, address, clicks, chats)
+  await rewardsAndPayments(world, id, conn, server, address, clicks, chats)
+  await engineChecks(world, id, conn, server, chats)
 
   openMenu(server.lastClient)
   await until('menu to open', () => manager.detail(id).menu)
@@ -603,6 +804,10 @@ async function endToEnd (dataDir) {
   await assert.rejects(manager.click(id, 4, 'middle'), /Invalid click/)
   manager.click(id, 4, 'left').catch(() => {}) // the fake server doesn't confirm clicks
   await until('click reaches the server', () => clicks.some(c => c.slot === 4))
+  assert.equal(manager.detail(id).inventory.length, 27, 'inventory comes from the open menu')
+  const ownSlot = menu.size + 27 // first hotbar slot, inside the menu's numbering
+  manager.click(id, ownSlot, 'shift').catch(() => {})
+  await until('inventory click reaches the server', () => clicks.some(c => c.slot === ownSlot && c.mode === 1))
   manager.closeMenu(id)
   assert.equal(manager.detail(id).menu, null)
 
@@ -616,6 +821,7 @@ async function endToEnd (dataDir) {
   server.lastClient.end('Server restarting')
   await until('reconnecting status', () => conn.status === 'reconnecting')
   await until('rejoin after restart', () => conn.status === 'online')
+  assert.equal(scripts.storeFor('offline-alert', id).x, undefined)
 
   // Mojang's login limit: wait long enough for it to clear instead of hammering it.
   conn.bot.emit('error', new Error('Response is not JSON. Status code: 429'))
@@ -628,33 +834,32 @@ async function endToEnd (dataDir) {
 
   // Held in a captcha world: visible, answerable, and nothing else gets sent as the answer.
   const loginData = require('minecraft-data')(VERSION).loginPacket
-  const world = name => server.lastClient.write('respawn', { worldState: { ...loginData.worldState, name }, copyMetadata: 0 })
-  const captchaState = () => manager.summary().accounts[0].servers[0].captcha
-  assert.equal(captchaState(), false)
-  world('minecraft:captcha')
-  await until('captcha noticed', () => captchaState())
-  assert.equal(manager.detail(id).captcha, true)
-  assert.equal(manager.groups()[0].accounts[0].captcha, true)
-  assert.equal(manager.summary().accounts[0].servers[0].where, '', 'no server name while held')
+  const toWorld = name => server.lastClient.write('respawn', { worldState: { ...loginData.worldState, name }, copyMetadata: 0 })
+  const shown = () => manager.summary().accounts[0].servers[0]
+  assert.equal(shown().held, '')
+  toWorld('minecraft:captcha')
+  await until('captcha noticed', () => /^Captcha/.test(shown().held))
+  assert.match(manager.detail(id).held, /^Captcha/)
+  assert.match(manager.groups()[0].accounts[0].held, /^Captcha/)
   assert.equal(conn.status, 'online', 'still connected, chat has to work')
   assert.deepEqual(manager.runGroup(address, '/paygems 5 main'), { started: 0 }, 'a payment must not become the answer')
   const held = server.lastClient
   held.write('scoreboard_objective', { name: 'hub', action: 0, displayText: text('MINEHUT'), type: 0 })
   held.write('scoreboard_display_objective', { position: 1, name: 'hub' })
-  manager.setLobbyCommand(address, '/join held')
-  manager.setCheckAddress(address, true)
-  const grace = manager.addressGrace
-  manager.addressGrace = 300
+  scripts.setOverride('minehut-lobby', id, { command: '/join held' })
+  scripts.setTargets('address-check', { conns: [id] })
+  scripts.setOverride('address-check', id, { seconds: 0.3 })
   await wait(1500)
   assert(!chats.includes('/join held'), 'no lobby command in the captcha')
   assert.equal(conn.status, 'online', 'no reconnect in the captcha')
   manager.send(id, 'abc12')
   await until('the answer goes out', () => chats.includes('abc12'))
-  manager.setCheckAddress(address, false)
-  manager.setLobbyCommand(address, '')
-  manager.addressGrace = grace
-  world('minecraft:overworld')
-  await until('out of the captcha', () => !captchaState())
+  scripts.setTargets('address-check', {})
+  scripts.setOverride('minehut-lobby', id, { command: null })
+  toWorld('minecraft:overworld')
+  held.write('scoreboard_objective', { name: 'game', action: 0, displayText: text('Game'), type: 0 })
+  held.write('scoreboard_display_objective', { position: 1, name: 'game' })
+  await until('out of the captcha and the lobby', () => manager.isReady(conn))
   assert.deepEqual(manager.runGroup(address, '/free'), { started: 1 })
   await until('group commands work again', () => !conn.running && chats.includes('/free'))
 
@@ -667,39 +872,46 @@ async function endToEnd (dataDir) {
   assert.match(report[2], /^\[client\] Last packets: .*got:play:kick_disconnect/)
   assert(!/position|tick_end/.test(report[2]), 'movement would push out everything useful')
   assert.equal(conn.wanted, false)
+  assert.deepEqual([shown().held, shown().label], ['', ''], 'nothing in-game shown once out')
   await wait(500)
   assert.equal(conn.status, 'offline', 'must stay offline')
 
-  // Dropped in a lobby on the same connection: the scoreboard no longer shows the address.
+  // Dropped in the Minehut lobby on the same connection: held, and the command takes it back.
   manager.connect(id)
   await until('connect for lobby check', () => conn.status === 'online')
   const lobby = server.lastClient
   lobby.write('scoreboard_objective', { name: 'hub', action: 0, displayText: text('MINEHUT'), type: 0 })
   lobby.write('scoreboard_display_objective', { position: 1, name: 'hub' })
   await until('lobby scoreboard', () => manager.detail(id).sidebar?.title === 'MINEHUT')
-  assert.equal(manager.summary().accounts[0].servers[0].where, 'Minehut')
+  await until('held in the lobby', () => shown().held === 'In the Minehut lobby')
   await wait(1500)
   assert(!chats.includes('/join cobble'), 'no command until one is set')
-  manager.setLobbyCommand(address, ' /join cobble ')
+  scripts.setOverride('minehut-lobby', id, { command: ' /join cobble ' })
   await until('join from the lobby', () => chats.includes('/join cobble'))
   await wait(2500)
   assert.equal(chats.filter(c => c === '/join cobble').length, 1, 'not repeated every check')
-  assert.equal(manager.summary().accounts[0].servers[0].lobbyCommand, '/join cobble')
-  manager.setLobbyCommand(address, '')
-  manager.addressGrace = 300
+  scripts.setOverride('minehut-lobby', id, { command: null })
   await wait(1500)
-  assert.equal(conn.status, 'online', 'off by default')
-  manager.setCheckAddress(address, true)
+  assert.equal(conn.status, 'online', 'address check off by default')
+  scripts.setTargets('address-check', { conns: [id] })
   await until('lobby reconnect', () => conn.message === 'Server address not on the scoreboard')
   assert.equal(conn.wanted, true)
-  manager.setCheckAddress(address, false)
+  scripts.setTargets('address-check', {})
   clearTimeout(conn.timer)
   manager.open(conn)
   await until('back online', () => conn.status === 'online')
 
+  // Connected but the server only answers keep-alives (limbo, dead backend): not online.
+  server.lastClient.write('keep_alive', { keepAliveId: 1n })
+  manager.config.reconnect.quietLimit = 300
+  await until('quiet reconnect', () => /nothing but keep-alives/.test(conn.message))
+  assert.equal(conn.wanted, true, 'it keeps trying')
+  delete manager.config.reconnect.quietLimit
+  clearTimeout(conn.timer)
+  manager.open(conn)
+  await until('back online after quiet', () => conn.status === 'online')
+
   // A manual disconnect stays disconnected.
-  manager.connect(id)
-  await until('connect again', () => conn.status === 'online')
   manager.disconnect(id)
   await until('manual disconnect', () => conn.status === 'offline')
   await wait(500)
@@ -707,7 +919,8 @@ async function endToEnd (dataDir) {
 
   // Config survives a restart and never holds tokens.
   const saved = fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8')
-  assert(saved.includes(`127.0.0.1`) && !/token/i.test(saved))
+  assert(saved.includes('127.0.0.1') && !/token/i.test(saved))
+  manager.shutdown()
   server.close()
 }
 
@@ -715,6 +928,7 @@ async function endToEnd (dataDir) {
 const head = (name, lines, skin) => ({ id: 'player_head', lines, profile: { name, properties: skin ? [{ name: 'textures', value: Buffer.from(JSON.stringify({ textures: { SKIN: { url: skin } } })).toString('base64') }] : [] } })
 
 async function guildRules () {
+  const guild = shipped('guild')
   const slots = [
     { id: 'black_stained_glass_pane', lines: ['Black Stained Glass Pane'] },
     head('eggenjoyer', ['GUILD INFO (10/10)', 'Guild Creation Date: 10/28/26'], 'http://textures.minecraft.net/texture/abc'),
@@ -722,10 +936,12 @@ async function guildRules () {
     head('p4rme', ['p4rme (Online)', 'Elder', '18 Quests Completed']),
     head('D1NN0', ['D1NN0 (Online)', 'Member', '15 Quests Completed'], 'http://evil.example/skin.png'),
     head('Ernani_', ['Ernani_ (Online)', '31 Quests Completed']),
-    head('nxly_', ['nxly_ (Offline)', '15 Quests Completed'])
+    head('nxly_', ['nxly_ (Offline)', '15 Quests Completed']),
+    // as the bot really gets an offline member (log, 2026-11-03): a UUID and no name, only the title has it
+    { id: 'player_head', lines: ['_raysz (Offline)', 'Member', '8 Quests Completed'], profile: { type: 'partial', uuid: '9c24b371-080c-4397-a879-47595da9bdb1', properties: [], skinPatch: {} } }
   ]
   const members = guild.readMembers(slots)
-  assert.deepEqual(members.map(m => [m.name, m.quests]), [['parmegio', 14], ['p4rme', 18], ['D1NN0', 15], ['Ernani_', 31], ['nxly_', 15]], 'icon heads are not members')
+  assert.deepEqual(members.map(m => [m.name, m.quests]), [['parmegio', 14], ['p4rme', 18], ['D1NN0', 15], ['Ernani_', 31], ['nxly_', 15], ['_raysz', 8]], 'icon heads are not members, offline ones are')
   assert.equal(members[0].skin, 'http://textures.minecraft.net/texture/def')
   assert.equal(members[0].crops, '874.08k')
   assert.equal(members[2].skin, null, 'skins only from Mojang')
@@ -762,10 +978,16 @@ async function guildRules () {
   const withDoer = guild.questsMessage(read, null, NaN, '', { 'play for 15 minutes': '_raysz' }).embeds[0].description.split('\n')
   assert.equal(withDoer[2], '✅ **Playtime** — ~~Play for 15 minutes~~ · 5 pts — **\\_raysz**', 'who did it, nick not italic')
   assert.equal(withDoer[1], '✅ **Farming #2** — ~~Farm 7,500 Pineapple~~ · 125 pts', 'done, nobody known')
+  const wave = { tasks: { 'FARMING QUEST #1': 'Farm 1 Wheat', 'MOB QUEST #1': 'Kill 5 Cows' } }
+  assert.deepEqual(guild.trackRerolls(wave, [{ name: 'FARMING QUEST #1', task: 'Farm 2 Wheat' }, { name: 'MOB QUEST #1', task: 'Kill 5 Cows' }]), ['FARMING QUEST #1: Farm 1 Wheat -> Farm 2 Wheat'], 'a reroll is noticed')
+  assert.deepEqual(guild.trackRerolls(wave, [{ name: 'FARMING QUEST #1', task: 'Farm 2 Wheat' }]), [], 'and only once')
+  assert.equal(guild.questsMessage(read, null, NaN, '', {}, { 'FARMING QUEST #1': 'Farm 1 Wheat' }).embeds[0].description.split('\n')[0],
+    '⛏ **Farming #1** — Farm 3,000 Black Paint · 50 pts · 🔄 era ~~Farm 1 Wheat~~')
   assert.equal(message.embeds[0].footer.text, 'Hora passada: 1/2 feitas · Guild Points 2571')
   assert.equal(guild.questsMessage(read, null, NaN, '').content, '', 'no role, no ping')
-  assert.throws(() => guild.guildSettings({}, { roleId: '<@&12>' }), /Role ID/)
 
+  assert.equal(guild.memberCount([null, { lines: ['GUILD INFO (10/10)', 'Guild Creation Date: 10/28/26'] }]), 10)
+  assert.equal(guild.memberCount([{ lines: ['GUILD INFO'] }]), null, 'no count: take what settles')
   assert.equal(guild.findValue(['Completion 18.1%', 'Crops Discovered 20/48'], 'completion'), '18.1%')
   assert.equal(guild.findValue(['Completion', '12%'], 'completion'), '12%')
   assert.equal(guild.findValue(['Crops Farmed [#329]', 'Total: 257,500'], 'total'), '257,500')
@@ -773,19 +995,6 @@ async function guildRules () {
   assert.equal(guild.numberValue('257,500'), 257500)
   assert.equal(guild.numberValue('1.5k'), 1500)
   assert.equal(guild.numberValue(null), -1)
-
-  assert.equal(guild.rankingSlot(Date.UTC(2026, 10, 2, 2, 59)), '2026-11-01/7', '23:59 in Brasília')
-  assert.equal(guild.rankingSlot(Date.UTC(2026, 10, 2, 3, 0)), '2026-11-02/0', 'midnight in Brasília')
-  assert.equal(guild.rankingSlot(Date.UTC(2026, 10, 2, 13, 0)), '2026-11-02/3', '10h in Brasília')
-
-  const hook = 'https://discord.com/api/webhooks/123/abc-DEF_9'
-  assert.throws(() => guild.guildSettings({}, { track: true }), /needs a webhook/)
-  assert.throws(() => guild.guildSettings({}, { trackWebhook: 'https://evil.example/api/webhooks/1/x' }), /Discord webhook/)
-  assert.throws(() => guild.guildSettings({}, { rankingWebhook: 'http://discord.com/api/webhooks/1/x' }), /Discord webhook/)
-  const on = guild.guildSettings({}, { track: true, trackWebhook: ' ' + hook + ' ', ranking: true, rankingWebhook: hook })
-  assert.equal(on.trackWebhook, hook)
-  assert.equal(on.lastSlot, guild.rankingSlot(), 'switching on does not post right away')
-  assert.equal(guild.guildSettings({ ...on, lastSlot: 'old' }, on).lastSlot, 'old', 'already on: keeps its slot')
 
   // Rendered offline: no skin, and mc-heads.net may be unreachable; both must still give a picture.
   const podium = await guild.podiumImage([
@@ -802,23 +1011,20 @@ async function guildRules () {
 }
 
 // Quests reset on the hour: the new ones are announced, a quest ranking goes out when all are done
-// or at the reset if anyone did one. A 3-hour ranking reads /stats of everyone, through one cooldown.
+// or at the reset if anyone did one. The guild ranking reads /stats of everyone, through one cooldown.
 async function guildFlow (dataDir) {
   const data = require('minecraft-data')(VERSION)
   const { server, chats } = fakeServer()
   await new Promise(resolve => server.on('listening', resolve))
   const posts = []
   let sent = 0
-  const manager = new Manager({
-    dataDir,
-    tokens: { factory: () => { throw new Error('unused') }, remove: async () => {} },
+  const { manager, scripts } = app(dataDir, {
     botOptions: { auth: 'offline', username: 'p4rme' },
-    guildTiming: { ready: 200, questDelay: 200, questRetries: [300, 300], statsGap: [50, 100], cooldownStep: 100, cooldownMax: 200, afterReset: 100, menuTimeout: 1500, menuTries: [0, 100, 100] },
     postWebhook: async (url, png, filename, payload, messageId) => { posts.push({ url, png, filename, payload, messageId }); return messageId ?? `m${++sent}` }
   })
+  Object.assign(scripts.module('guild').timing, { ready: 200, questDelay: 200, questRetries: [300, 300], statsGap: [50, 100], cooldownStep: 100, cooldownMax: 200, afterReset: 100, menuTimeout: 1500, menuTries: [0, 100, 100] })
   manager.config.accounts.push({ id: 'a1', name: 'p4rme', uuid: 'u', servers: [] })
-  manager.addServer('a1', `127.0.0.1:${PORT}`, false)
-  const id = manager.config.accounts[0].servers[0].id
+  const id = manager.addServer('a1', `127.0.0.1:${PORT}`, false)
   const conn = manager.conns.get(id)
   const text = value => nbt.comp({ text: nbt.string(value) })
   const quests = { p4rme: 18, D1NN0: 15, parmegio: 14 }
@@ -833,18 +1039,23 @@ async function guildFlow (dataDir) {
   let ignoreQuests = 1
   // The hour ends at resetAt, then a new set of quests starts.
   const hour = { resetAt: Date.now() + 3600000, set: 1, done: [false, false] }
+  const saved = () => scripts.storeFor('guild', id)
   // Ends the announced hour early: the server shows the new countdown, the client already announced that hour.
-  const shift = ms => { hour.resetAt = Date.now() + ms; conn.server.guild.announced = hour.resetAt }
+  const shift = ms => { hour.resetAt = Date.now() + ms; saved().announced = hour.resetAt }
   const questMenu = () => {
     if (Date.now() >= hour.resetAt) Object.assign(hour, { resetAt: Date.now() + 3600000, set: hour.set + 1, done: [false, false] })
     const left = Math.ceil((hour.resetAt - Date.now()) / 1000)
     const quest = (n, done) => item(done ? 'written_book' : 'book', named(`(⏺) FARMING QUEST #${n}`, ['Quest', `| Farm ${hour.set * 10 + n} Wheat`, `| Progress: ${done ? 5 : 0}/5`, 'Reward', '| 50 Guild Points']))
-    return { 4: item('clock', named('QUEST INFO', ['Total Quests: 9', 'Guild Points: 100', 'New quests available in', `⌚ ${Math.floor(left / 60)}m ${left % 60}s!`])), 11: quest(1, hour.done[0]), 12: quest(2, hour.done[1]) }
+    return { 4: item('clock', named('QUEST INFO', ['Total Quests: 9', 'Guild Points: 100', 'New quests available in', `⌚ ${Math.floor(left / 60)}m ${left % 60}s!`])), 11: quest(1, hour.done[0]), 12: quest(2, hour.done[1]),
+      13: item('book', named('(⏺) PLAYTIME QUEST', ['Quest', '| Play for 30 minutes', '| Progress: 0/30', 'Reward', '| 10 Guild Points'])) } // never done: no reason to hold the ranking
   }
-  const say = (sc, line) => sc.write('system_chat', { content: text(line), isActionBar: false })
   const command = sc => ({ command }) => {
     if (command === 'guild quests' && ignoreQuests-- <= 0) show(sc, 'Guild Quests', questMenu()) // the first one never opens, as on p4rme
-    if (command === 'guild') show(sc, 'Guild Info | test', { 4: item('player_head', [...named('GUILD INFO', ['x']), { type: 'profile', data: { type: 'partial', name: 'eggenjoyer', properties: [], skinPatch: {} } }]), 11: memberHead('parmegio'), 12: memberHead('p4rme'), 13: memberHead('D1NN0') })
+    if (command === 'guild') {
+      // as on the server: the heads come in a moment apart, and GUILD INFO says how many there are
+      show(sc, 'Guild Info | test', { 4: item('player_head', [...named('GUILD INFO (3/10)', ['x']), { type: 'profile', data: { type: 'partial', name: 'eggenjoyer', properties: [], skinPatch: {} } }]), 11: memberHead('parmegio') })
+      setTimeout(() => { for (const [slot, name] of [[12, 'p4rme'], [13, 'D1NN0']]) sc.write('set_slot', { windowId: 5, stateId: 2, slot, item: memberHead(name) }) }, 700)
+    }
     const stats = /^stats (\w+)$/.exec(command)
     if (!stats) return
     if (stats[1] === 'D1NN0' && !cooled) {
@@ -860,27 +1071,27 @@ async function guildFlow (dataDir) {
     sc.write('scoreboard_display_objective', { position: 1, name: 'side' })
   })
 
-  manager.setGuild(id, { track: true, trackWebhook: 'https://discord.com/api/webhooks/1/quests', roleId: '424242424242', ranking: true, rankingWebhook: 'https://discord.com/api/webhooks/1/ranking' })
-  assert.equal(manager.summary().accounts[0].servers[0].guild.track, true, 'the page sees its settings')
+  scripts.setTargets('guild', { conns: [id] })
+  scripts.setOverride('guild', id, { track: true, questsWebhook: 'https://discord.com/api/webhooks/1/quests', roleId: '424242424242', rankingWebhook: 'https://discord.com/api/webhooks/1/ranking' })
+  assert.equal(scripts.settingsFor('guild', id).track, true, 'the page sees its settings')
   manager.connect(id)
   await until('first reads', () => posts.length === 1)
-  assert.equal(conn.guildMembers.size, 3)
   assert.equal(manager.detail(id).menu, null, 'menu closed after reading')
   assert(conn.chat.some(line => line.text === '[guild] /guild quests showed no quests, trying again'), 'asked again when it did not open')
   assert.equal(posts[0].png, null, 'this hour\'s quests, as a message')
   assert.equal(posts[0].payload.content, '<@&424242424242>')
   assert.match(posts[0].payload.embeds[0].description, /Farm 11 Wheat/)
   assert(!posts[0].payload.embeds[0].footer?.text.includes('Hora passada'), 'no last hour seen yet')
-  const saved = () => manager.config.accounts[0].servers[0].guild
   assert(saved().announced > Date.now(), 'kept, so a restart does not announce the same hour again')
-  assert.equal(posts[0].messageId, undefined, 'a new message for the hour')
+  assert.equal(posts[0].messageId, null, 'a new message for the hour')
   assert.equal(saved().wave.messageId, 'm1', 'its id kept, to edit it')
+  assert.match(scripts.published.quests.data.quests[0].task, /Farm 11 Wheat/, 'published for the CobbleUtils mod')
   posts.length = 0
 
   // The count goes up a moment after the chat line, as on the real server. Playtime is not in this menu: nothing to edit.
   say(server.lastClient, 'GUILDS • Guild quest complete: Play for 30 minutes')
   say(server.lastClient, 'GUILDS • Guild received 10 Points')
-  setTimeout(() => { quests.D1NN0 = 17 }, 400)
+  setTimeout(() => { quests.D1NN0 = 17 }, 1500) // after the first check has read /guild (its heads take 700 ms)
   await until('who did it', () => conn.chat.some(line => line.text === '[guild] D1NN0 completed Play for 30 minutes'), 10000)
   await until('quests menu read after it', () => chats.filter(c => c === '/guild quests').length === 3, 10000)
   await until('lock released', () => !conn.running)
@@ -901,16 +1112,19 @@ async function guildFlow (dataDir) {
   assert.equal(posts[0].messageId, 'm1', 'the same message, edited')
   assert.deepEqual(posts[0].payload.embeds[0].description.split('\n'), [
     '✅ **Farming #1** — ~~Farm 11 Wheat~~ · 50 pts',
-    '✅ **Farming #2** — ~~Farm 12 Wheat~~ · 50 pts — **p4rme**'
+    '✅ **Farming #2** — ~~Farm 12 Wheat~~ · 50 pts — **p4rme**',
+    '⏱ **Playtime** — Play for 30 minutes · 10 pts'
   ])
   assert.equal(posts[1].filename, 'quests.png')
   assert.equal(posts[1].url, 'https://discord.com/api/webhooks/1/ranking', 'the quest ranking goes to the ranking channel')
   assert.equal(posts[0].url, 'https://discord.com/api/webhooks/1/quests', 'the hour\'s message to the guild channel')
-  assert.equal(posts[1].messageId, undefined, 'the first quest ranking is posted')
+  assert.equal(posts[1].messageId, null, 'the first quest ranking is posted')
   assert.equal(posts[1].png.subarray(1, 4).toString(), 'PNG')
+  assert.equal(posts[1].payload.embeds[0].title, 'Quest Ranking', 'an embed, like the Guild Ranking')
+  assert.equal(posts[1].payload.embeds[0].image.url, 'attachment://quests.png')
   // At the reset: the new quests, and no ranking, nothing changed since the last one.
   await until('new hour announced', () => posts.length === 3, 10000)
-  assert.equal(posts[2].messageId, undefined, 'each hour: a new message')
+  assert.equal(posts[2].messageId, null, 'each hour: a new message')
   assert.match(posts[2].payload.embeds[0].description, /Farm 21 Wheat/)
   assert.match(posts[2].payload.embeds[0].footer.text, /^Hora passada: 2\/2 feitas/)
   await wait(1000)
@@ -922,7 +1136,7 @@ async function guildFlow (dataDir) {
   quests.parmegio = 15
   say(server.lastClient, 'GUILDS • Guild quest complete: Farm 21 Wheat')
   await until('edit, new hour and the ranking', () => posts.length === 6, 15000)
-  assert.deepEqual(posts.slice(3).map(p => [p.messageId, p.filename, p.url.split("/").pop()]), [["m3", null, "quests"], [undefined, null, "quests"], ["m2", "quests.png", "ranking"]], "edit hour 2, post hour 3, edit the ranking")
+  assert.deepEqual(posts.slice(3).map(p => [p.messageId, p.filename, p.url.split('/').pop()]), [['m3', null, 'quests'], [null, null, 'quests'], ['m2', 'quests.png', 'ranking']], 'edit hour 2, post hour 3, edit the ranking')
   assert.match(posts[3].payload.embeds[0].description, /~~Farm 21 Wheat~~ · 50 pts — \*\*parmegio\*\*/)
   assert.match(posts[4].payload.embeds[0].footer.text, /^Hora passada: 1\/2 feitas/)
   assert.equal(posts[5].filename, 'quests.png')
@@ -937,54 +1151,32 @@ async function guildFlow (dataDir) {
   assert.equal(posts.length, 7, 'once per hour')
   posts.length = 0
 
-  manager.runRanking(id)
-  assert.throws(() => manager.runRanking(id), /already running/)
-  await until('ranking posted', () => posts.length === 1, 20000)
+  // The guild ranking, as the 3-hour job runs it: one at a time, through the /stats cooldown.
+  const first = scripts.runAction('guild', 'Guild ranking', [id])
+  assert.deepEqual(await scripts.runAction('guild', 'Guild ranking', [id]), { [id]: 'Already running' })
+  assert.deepEqual(await first, { [id]: 'Ranking sent: 3 players' }, 'the cooldown was waited out, nobody missing')
   assert.equal(posts[0].filename, 'ranking.png')
   assert.equal(posts[0].url, 'https://discord.com/api/webhooks/1/ranking')
   assert.equal(posts[0].payload.embeds[0].image.url, 'attachment://ranking.png')
-  assert.equal(posts[0].messageId, undefined, 'the first ranking is posted')
+  assert.equal(posts[0].messageId, null, 'the first ranking is posted')
   const rankingId = saved().rankingMessage
   assert(rankingId, 'its id kept')
-  assert.match(conn.chat.at(-1).text, /^\[guild\] Ranking sent: 3 players$/, 'the cooldown was waited out, nobody missing')
   assert.equal(chats.filter(c => c === '/stats D1NN0').length, 2)
   assert(!conn.running, 'the menu lock is released')
-  manager.runRanking(id)
-  await until('ranking edited', () => posts.length === 2, 20000)
+  await scripts.runAction('guild', 'Guild ranking', [id])
   assert.equal(posts[1].messageId, rankingId, 'the next ranking edits the same message')
+  // The quest ranking button: now, edits the quest ranking message.
+  const questRankingId = saved().questRankingMessage
+  assert.deepEqual(await scripts.runAction('guild', 'Quest ranking', [id]), { [id]: 'Quest ranking updated' })
+  assert.equal(posts[2].filename, 'quests.png')
+  assert.equal(posts[2].messageId, questRankingId, 'the same quest ranking message')
+  assert.equal(posts[2].url, 'https://discord.com/api/webhooks/1/ranking')
+  await until('lock released', () => !conn.running)
   manager.disconnect(id)
   await until('offline', () => conn.status === 'offline')
-  assert.throws(() => manager.runRanking(id), /not online/)
+  assert.deepEqual(await scripts.runAction('guild', 'Guild ranking', [id]), { [id]: 'Not ready: offline' })
+  manager.shutdown()
   server.close()
-}
-
-async function webhookEdits () {
-  const http = require('http')
-  const seen = []
-  const discord = http.createServer((req, res) => {
-    seen.push(`${req.method} ${req.url}`)
-    req.resume()
-    req.on('end', () => {
-      if (req.url.endsWith('/gone')) return res.writeHead(404).end()
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id: req.method === 'POST' ? 'new1' : 'kept' }))
-    })
-  })
-  await new Promise(resolve => discord.listen(25596, '127.0.0.1', resolve))
-  const url = 'http://127.0.0.1:25596/api/webhooks/1/abc'
-  try {
-    assert.equal(await guild.postWebhook(url, null, null, { content: 'x' }), 'new1')
-    assert.equal(await guild.postWebhook(url, Buffer.from('png'), 'a.png', {}, 'm9'), 'kept')
-    assert.equal(await guild.postWebhook(url, null, null, { content: 'x' }, 'gone'), 'new1', 'deleted on Discord: posted again')
-    // What the outage alert calls: with no test hook, the real poster (a shadowed name once made it undefined).
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'afkclient-hook-'))
-    const real = new Manager({ dataDir, tokens: {} })
-    real.shutdown()
-    assert.equal(await real.sendWebhook(url, null, null, { content: 'x' }), 'new1', 'a Manager without the test hook posts for real')
-    fs.rmSync(dataDir, { recursive: true, force: true })
-    assert.deepEqual(seen, ['POST /api/webhooks/1/abc?wait=true', 'PATCH /api/webhooks/1/abc/messages/m9', 'PATCH /api/webhooks/1/abc/messages/gone', 'POST /api/webhooks/1/abc?wait=true', 'POST /api/webhooks/1/abc?wait=true'])
-  } finally {
-    discord.close()
-  }
 }
 
 function deepChat () {
@@ -997,19 +1189,20 @@ async function main () {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'afkclient-'))
   try {
     deepChat(); console.log('ok  deeply nested chat read whole')
-
     rules(); console.log('ok  reconnect rules and address parsing')
     checksumOrder(); console.log('ok  chat checksum order')
     signedCommandChecksum(); console.log('ok  signed command checksum')
-    groupRules(); console.log('ok  scoreboard amounts and button steps')
+    stepRules(); console.log('ok  scoreboard amounts, steps, server names')
     requestChecks(); console.log('ok  request checks')
     offlineChecks(); console.log('ok  offline alert')
+    jobRules(); console.log('ok  job schedules')
     await webhookEdits(); console.log('ok  webhook posts and edits')
     await tokens(path.join(root, 'tokens')); console.log('ok  encrypted token round trip')
-    await multiUser(path.join(root, 'site')); console.log('ok  login, admin, account limits, users kept apart')
-    await endToEnd(path.join(root, 'data')); console.log('ok  connect, chat, commands, menu click, controls, reconnect rules')
-    await guildRules(); console.log('ok  guild menu reading, ranks, settings, pictures')
-    await guildFlow(path.join(root, 'guild')); console.log('ok  guild quest post and ranking on a fake server')
+    await migration(path.join(root, 'migrated')); console.log('ok  migration from many users to one')
+    await site(path.join(root, 'site')); console.log('ok  login, pages, scripts and jobs from the page, data API')
+    await endToEnd(path.join(root, 'data')); console.log('ok  connect, chat, menus, scripts, jobs, reconnect rules')
+    await guildRules(); console.log('ok  guild menu reading, ranks, pictures')
+    await guildFlow(path.join(root, 'guild')); console.log('ok  guild script on a fake server')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
