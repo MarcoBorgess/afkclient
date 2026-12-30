@@ -491,6 +491,18 @@ function fakeServer () {
   const chats = []
   const doubleMoves = { count: 0, seen: 0, ticks: 0 }
   const server = mc.createServer({ 'online-mode': false, port: PORT, version: VERSION, host: '127.0.0.1', registryCodec: data.loginPacket?.dimensionCodec })
+  // Like a network with resource packs: configuration only finishes once each pack is answered by its own id.
+  server.on('connection', client => {
+    const write = client.write.bind(client)
+    client.write = (name, params) => {
+      if (name !== 'finish_configuration') return write(name, params)
+      const waiting = new Set(['12345678-1234-1234-1234-123456789abc', '87654321-4321-4321-4321-cba987654321'])
+      client.on('resource_pack_receive', ({ uuid, result }) => {
+        if (result === 0 && waiting.delete(uuid) && !waiting.size) write(name, params)
+      })
+      for (const uuid of waiting) write('add_resource_pack', { uuid, url: 'http://127.0.0.1/pack.zip', hash: '', forced: true })
+    }
+  })
   server.on('playerJoin', client => { // 'login' is too early: the client is still in the configuration phase
     client.on('error', () => {})
     const login = { ...data.loginPacket, entityId: client.id, levelType: 'default' }

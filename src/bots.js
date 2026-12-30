@@ -216,6 +216,8 @@ function sendTickEnd (bot) {
     // minecraft-data types the command checksum as i8 but it is computed as 0-255; same byte on the wire.
     if (name === 'chat_command_signed') params = { ...params, checksum: toSignedByte(windowChecksum(client._lastSeenMessages)) }
     if (name === 'chat_message') params = { ...params, checksum: windowChecksum(client._lastSeenMessages) }
+    // mineflayer passes a UUID object, which goes out as all zeros: the server waits forever for its pack's answer.
+    if (name === 'resource_pack_receive') params = { ...params, uuid: String(params.uuid) }
     write(name, params)
     if (MOVE_PACKETS.includes(name)) {
       write('tick_end', {})
